@@ -20,6 +20,7 @@ import {
 import { ROLE_LABELS, type ChatEvent, type Identity } from "@agent-symbiosis/shared";
 import type { AuditLog } from "../audit.ts";
 import { env } from "../env.ts";
+import { toolConfig } from "../config.ts";
 import { buildBlockTools } from "../blocks/index.ts";
 
 /** 从 createAgentSession 选项推导模型类型(pi 未从包根导出 Model) */
@@ -113,7 +114,7 @@ export async function createCenterSession(identity: Identity, audit: AuditLog): 
     modelRuntime: await getModelRuntime(),
     // 只关内置工具(read/bash/edit/write),自定义块工具保持可用
     noTools: "builtin",
-    customTools: buildBlockTools(identity, audit, emit),
+    customTools: buildBlockTools(identity, audit, emit, toolConfig.matrix()[identity.role]),
     resourceLoader: loader,
     sessionManager: SessionManager.inMemory(),
   });

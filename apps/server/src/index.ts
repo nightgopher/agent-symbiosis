@@ -15,18 +15,25 @@ import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono, type Context } from "hono";
 import { streamSSE } from "hono/streaming";
-import { ROLE_LABELS, ROLE_TOOLS, type ChatEvent, type Identity, type LoginRequest } from "@agent-symbiosis/shared";
+import { ROLE_LABELS, ROLES, TOOL_LABELS, type ChatEvent, type Identity, type LoginRequest, type Role, type ToolId } from "@agent-symbiosis/shared";
 import { bearerIdentity, normalizeIdentity, signToken } from "./auth.ts";
 import { AuditLog } from "./audit.ts";
+import { toolConfig } from "./config.ts";
 import { env } from "./env.ts";
 import { createCenterSession, currentModel, getModelRuntime, pickModelAtBoot, type SessionHolder } from "./agent/session.ts";
 import {
   MACRO_INDICATORS,
   dayTotals,
+  dailyAnalysis,
+  dailySignals,
   last7Series,
   latestDates,
   ledgerStore,
+  macroAnalysis,
+  monthlyAnalysis,
+  monthlyFourSteps,
   monthTotals,
+  plgpAnalysis,
   plgpRows,
   todayStr,
 } from "./base/factbase.ts";
@@ -50,7 +57,7 @@ async function ensureHolder(identity: Identity): Promise<SessionHolder> {
   if (existing) return existing;
   const holder = await createCenterSession(identity, audit);
   holders.set(identity.user, holder);
-  console.log(`[session] 为 ${identity.user}(${ROLE_LABELS[identity.role]})创建中央会话,工具: ${ROLE_TOOLS[identity.role].join(", ")}`);
+  console.log(`[session] 为 ${identity.user}(${ROLE_LABELS[identity.role]})创建中央会话,工具: ${toolConfig.matrix()[identity.role].join(", ")}`);
   return holder;
 }
 
@@ -69,7 +76,7 @@ app.post("/api/login", async (c) => {
 app.get("/api/me", (c) => {
   const identity = auth(c);
   if (!identity) return c.json({ error: "未登录" }, 401);
-  return c.json({ identity, tools: ROLE_TOOLS[identity.role] });
+  return c.json({ identity, tools: toolConfig.matrix()[identity.role] });
 });
 
 // ---------- 驾驶舱面板(直读底座,不过 LLM;与块工具同一事实库、同一边界) ----------
@@ -200,6 +207,107 @@ app.post("/api/chat", async (c) => {
       holder.busy = false;
     }
   });
+});
+
+
+// ---------- 块的专属界面与分析(图右两栏:界面生成 + 分析;确定性产出,非 LLM) ----------
+
+/** 块级权限:manager 不可见 plgp/macro;越权 403 */
+function blockGuard(c: Context, toolId: "plgp" | "macro"): Identity | null {
+  const identity = auth(c);
+  if (!identity) return null;
+  if (identity.role === "manager") {
+    c.json({ error: "部门长无此块视图" }, 403);
+    return null;
+  }
+  return identity;
+}
+
+app.get("/api/block/daily", (c) => {
+  const identity = auth(c);
+  if (!identity) return c.json({ error: "未登录" }, 401);
+  const dept = panelDept(identity);
+  const dates = latestDates();
+  const day = dayTotals(dates[dates.length - 1]!, dept);
+  return c.json({
+    scope: dept ?? "全公司",
+    today: day,
+    series: last7Series(dept),
+    signals: dailySignals(dept).signals,
+    analysis: dailyAnalysis(dept),
+  });
+});
+
+app.get("/api/block/monthly", (c) => {
+  const identity = auth(c);
+  if (!identity) return c.json({ error: "未登录" }, 401);
+  const dept = panelDept(identity);
+  const month = todayStr().slice(0, 7);
+  return c.json({ month, scope: dept ?? "全公司", steps: monthlyFourSteps(month, dept), analysis: monthlyAnalysis(month, dept) });
+});
+
+app.get("/api/block/plgp", (c) => {
+  const identity = blockGuard(c, "plgp");
+  if (!identity) return c.json({ error: "未登录或无权限" }, identity ? 403 : 401);
+  const dept = panelDept(identity);
+  const month = todayStr().slice(0, 7);
+  return c.json({ month, scope: dept ?? "全公司", rows: plgpRows(month, dept), analysis: plgpAnalysis(month, dept) });
+});
+
+app.get("/api/block/macro", (c) => {
+  const identity = blockGuard(c, "macro");
+  if (!identity) return c.json({ error: "未登录或无权限" }, identity ? 403 : 401);
+  return c.json({ indicators: MACRO_INDICATORS, analysis: macroAnalysis() });
+});
+
+app.get("/api/block/ledger", (c) => {
+  const identity = auth(c);
+  if (!identity) return c.json({ error: "未登录" }, 401);
+  const dept = panelDept(identity);
+  return c.json({ entries: ledgerStore.list(dept), scope: dept ?? "全公司" });
+});
+
+
+// ---------- 配置:角色 × 工具矩阵(参谋部专属;变更即审计 + 受影响会话重建) ----------
+
+app.get("/api/config/tools", (c) => {
+  const identity = auth(c);
+  if (!identity) return c.json({ error: "未登录" }, 401);
+  return c.json({ matrix: toolConfig.matrix(), defaults: toolConfig.defaults() });
+});
+
+app.put("/api/config/tools", async (c) => {
+  const identity = auth(c);
+  if (!identity) return c.json({ error: "未登录" }, 401);
+  if (identity.role !== "bp") return c.json({ error: "仅参谋部可修改工具配置" }, 403);
+  const body = await c.req.json<{ changes?: { role: Role; tools: ToolId[] }[] }>().catch(() => null);
+  const changes = body?.changes;
+  if (!changes?.length) return c.json({ error: "缺少 changes" }, 400);
+  const allIds = Object.keys(TOOL_LABELS) as ToolId[];
+  for (const ch of changes) {
+    if (!ROLES.includes(ch.role)) return c.json({ error: `未知角色 ${ch.role}` }, 400);
+    if (!Array.isArray(ch.tools) || ch.tools.some((t) => !allIds.includes(t))) {
+      return c.json({ error: "包含未知工具" }, 400);
+    }
+  }
+  for (const ch of changes) {
+    toolConfig.set(ch.role, ch.tools);
+    // 该角色的在途会话立即失效:下次对话按新矩阵重建(pi 工具集在会话创建时注册)
+    for (const [user, h] of holders) {
+      if (h.identity.role === ch.role) {
+        h.dispose();
+        holders.delete(user);
+      }
+    }
+    audit.record(identity, {
+      tool: "config.tools",
+      args: { role: ch.role, tools: ch.tools },
+      ok: true,
+      durationMs: 0,
+      summary: `角色 ${ROLE_LABELS[ch.role]} 工具集更新为 ${ch.tools.length} 项`,
+    });
+  }
+  return c.json({ ok: true, matrix: toolConfig.matrix() });
 });
 
 // ---------- 会话重置 / 审计 / 健康 ----------

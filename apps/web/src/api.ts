@@ -1,4 +1,4 @@
-import type { ChatEvent, LoginRequest, LoginResponse, MeResponse } from "@shared/index";
+import type { ChatEvent, Identity, LoginRequest, LoginResponse, MeResponse, Role, RoleToolMatrix, ToolId } from "@shared/index";
 
 async function json<T>(resPromise: Promise<Response>): Promise<T> {
   const res = await resPromise;
@@ -76,6 +76,58 @@ export type LedgerEntryDTO = {
 
 export function apiPanel<T>(token: string, path: string): Promise<T> {
   return json(fetch(`/api/panel/${path}`, { headers: authHeaders(token) }));
+}
+
+// ---------- 块的专属界面与分析(/api/block/*,确定性产出) ----------
+
+export type SignalDTO = { name: string; status: "good" | "warn" | "risk"; headline: string; detail: string };
+export type LedgerEntryDTO2 = LedgerEntryDTO;
+
+export type DailyBlockData = {
+  scope: string;
+  today: { revenue: number; target: number; byCategory: { category: string; revenue: number; target: number }[] } | null;
+  series: { date: string; revenue: number; target: number; achPct: number }[];
+  signals: SignalDTO[];
+  analysis: string[];
+};
+
+export type FourSteps = {
+  total: { revenue: number; target: number; gap: number; achPct: number };
+  byDept: { dept: string; revenue: number; target: number; gap: number; achPct: number }[];
+  byCategory: { category: string; revenue: number; target: number; gap: number }[];
+  why: { worstCategory: string; worstDept: string };
+  who: LedgerEntryDTO[];
+  doneCount: number;
+};
+
+export type MonthlyBlockData = { month: string; scope: string; steps: FourSteps; analysis: string[] };
+export type PlgpBlockData = { month: string; scope: string; rows: PlgpRow[]; analysis: string[] };
+export type MacroBlockData = { indicators: MacroIndicator[]; analysis: string[] };
+export type LedgerBlockData = { entries: LedgerEntryDTO[]; scope: string };
+
+export function apiBlock<T>(token: string, path: string): Promise<T> {
+  return json(fetch(`/api/block/${path}`, { headers: authHeaders(token) }));
+}
+
+// ---------- 配置:角色 × 工具矩阵 ----------
+
+export type ToolConfigChange = { role: Role; tools: ToolId[] };
+
+export function apiConfigTools(token: string): Promise<{ matrix: RoleToolMatrix; defaults: RoleToolMatrix }> {
+  return json(fetch("/api/config/tools", { headers: authHeaders(token) }));
+}
+
+export function apiPutConfigTools(
+  token: string,
+  changes: ToolConfigChange[],
+): Promise<{ ok: boolean; matrix: RoleToolMatrix }> {
+  return json(
+    fetch("/api/config/tools", {
+      method: "PUT",
+      headers: { ...authHeaders(token), "Content-Type": "application/json" },
+      body: JSON.stringify({ changes }),
+    }),
+  );
 }
 
 // ---------- 问一问 / 智能简报(SSE) ----------

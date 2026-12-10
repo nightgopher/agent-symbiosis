@@ -3,7 +3,7 @@
  * 教学:加一个新块 = 这里加一个 builder + ROLE_TOOLS 里配权限,中央调度逻辑零改动。
  */
 
-import { ROLE_TOOLS, type ChatEvent, type Identity, type ToolId } from "@agent-symbiosis/shared";
+import type { ChatEvent, Identity, ToolId } from "@agent-symbiosis/shared";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { AuditLog } from "../audit.ts";
 import { dailySales } from "./daily-sales.ts";
@@ -26,9 +26,10 @@ export function buildBlockTools(
   identity: Identity,
   audit: AuditLog,
   emit: (e: ChatEvent) => void,
+  allowedTools: ToolId[],
 ): ToolDefinition[] {
   const deps: BlockDeps = { identity, audit, emit };
-  const allowed = ROLE_TOOLS[identity.role];
+  const allowed = allowedTools;
   // 每个 builder 内部已经过 blockTool 统一包装(鉴权/审计/SSE)
   return (Object.keys(BUILDERS) as ToolId[])
     .filter((id) => allowed.includes(id))

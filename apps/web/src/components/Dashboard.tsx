@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Card, Table, Tag } from "antd";
 import type { EChartsOption } from "echarts";
-import { ROLE_TOOLS, type Identity, type ToolId } from "@shared/index";
+import type { Identity, ToolId } from "@shared/index";
 import { Chart } from "./Chart.tsx";
 import {
   apiPanel,
@@ -40,14 +40,15 @@ function SnapshotCard({ label, value, sub, color, icon }: { label: string; value
 export function Dashboard({
   token,
   identity,
+  tools,
   refreshKey,
 }: {
   token: string;
   identity: Identity;
+  tools: ToolId[];
   refreshKey: number;
 }) {
-  // 能力直接由角色矩阵推导(与工具层同一真相),不依赖异步的 me 接口
-  const tools: ToolId[] = ROLE_TOOLS[identity.role];
+  // tools 由 App 下发(服务端配置矩阵),不再从 shared 常量取
   const [summary, setSummary] = useState<PanelSummary | null>(null);
   const [daily, setDaily] = useState<DailyPanel | null>(null);
   const [monthly, setMonthly] = useState<MonthlyPanel | null>(null);

@@ -55,12 +55,18 @@ export type BlockResult<T = unknown> =
 
 // ---------- 角色 → 能力矩阵(工具层可见性) ----------
 
-/** 部门长看不到 PL/GP 与宏观块——工具不可见,LLM 根本不会调用它 */
-export const ROLE_TOOLS: Record<Role, ToolId[]> = {
+/** 部门长默认看不到 PL/GP 与宏观块——工具不可见,LLM 根本不会调用它。
+ *  这是默认值;运行时矩阵以服务端 /api/config/tools 为准(可在「配置」页调整)。 */
+export const DEFAULT_ROLE_TOOLS: Record<Role, ToolId[]> = {
   bp: ["daily_sales", "monthly_sales", "plgp", "macro", "ledger_read", "ledger_write"],
   manager: ["daily_sales", "monthly_sales", "ledger_read"],
   gm: ["daily_sales", "monthly_sales", "plgp", "macro", "ledger_read", "ledger_write"],
 };
+/** 兼容别名(前端初始值;运行时配置经 GET /api/config/tools 下发) */
+export const ROLE_TOOLS = DEFAULT_ROLE_TOOLS;
+
+/** 运行时角色工具矩阵(可配置) */
+export type RoleToolMatrix = Record<Role, ToolId[]>;
 
 /** 工具 ID → 展示名(前端能力条用) */
 export const TOOL_LABELS: Record<ToolId, string> = {
@@ -97,7 +103,8 @@ export type AuditRecord = {
   ts: string;
   user: string;
   role: Role;
-  tool: ToolId;
+  /** 工具名;配置变更等非块操作用 "config.tools" 等伪工具名 */
+  tool: string;
   args: Record<string, unknown>;
   ok: boolean;
   durationMs: number;
