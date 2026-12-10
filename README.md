@@ -111,6 +111,7 @@ pnpm dev:web        # http://localhost:5800(开发模式,代理 /api)
 ## 部署
 
 - **线上地址**:https://symbiosis.hwj123hwj.asia(HTTPS,Let's Encrypt 自动续期)
+- **运维手册**:[deploy/DEPLOY.md](deploy/DEPLOY.md)(完整链路、一次性初始化、密钥清单、日常运维、填坑实录——部署相关先看这里)
 - **CI/CD**:push `main` → GitHub Actions(typecheck → 构建 → rsync → systemd 重启 → 健康检查)
 - **服务器**:<SERVER_IP>(ai-video-studio,HK),systemd 服务 `agent-symbiosis`,Node 22 旁挂 `/opt/node22`
 - **nginx**:见 [deploy/nginx-symbiosis.conf](deploy/nginx-symbiosis.conf)(TLS 终结 → 反代 127.0.0.1:8000,SSE 直通)
