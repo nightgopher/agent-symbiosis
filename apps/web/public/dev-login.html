@@ -1,0 +1,8 @@
+<!doctype html><meta charset="utf-8"><script>
+const t = new URLSearchParams(location.search).get("t");
+if (t) {
+  const identity = JSON.parse(atob(t.split(".")[0]));
+  localStorage.setItem("agent-symbiosis.auth", JSON.stringify({ token: t, identity }));
+  location.replace("/");
+}
+</script>演示登录跳板(开发辅助页)

@@ -7,25 +7,79 @@ async function json<T>(resPromise: Promise<Response>): Promise<T> {
   return body as T;
 }
 
+const authHeaders = (token: string) => ({ Authorization: `Bearer ${token}` });
+
 export function apiLogin(req: LoginRequest): Promise<LoginResponse> {
   return json(fetch("/api/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(req) }));
 }
 
 export function apiMe(token: string): Promise<MeResponse> {
-  return json(fetch("/api/me", { headers: { Authorization: `Bearer ${token}` } }));
+  return json(fetch("/api/me", { headers: authHeaders(token) }));
 }
 
 export function apiReset(token: string): Promise<{ ok: boolean }> {
-  return json(fetch("/api/reset", { method: "POST", headers: { Authorization: `Bearer ${token}` } }));
+  return json(fetch("/api/reset", { method: "POST", headers: authHeaders(token) }));
 }
 
 export type AuditRow = { ts: string; tool: string; ok: boolean; durationMs: number; summary: string };
 
 export function apiAudit(token: string): Promise<{ records: AuditRow[] }> {
-  return json(fetch("/api/audit", { headers: { Authorization: `Bearer ${token}` } }));
+  return json(fetch("/api/audit", { headers: authHeaders(token) }));
 }
 
-/** 消费服务端 SSE 聊天流 */
+// ---------- 驾驶舱面板(直读底座,角色过滤在服务端) ----------
+
+export type PanelSummary = {
+  scope: string;
+  today: { revenue: number; target: number; achPct: number | null } | null;
+  month: { revenue: number; target: number; gap: number; achPct: number | null };
+  gpRateTp: number | null;
+  gpRateCp3: number | null;
+  openLedger: number;
+};
+
+export type DailyPanel = {
+  series: { date: string; revenue: number; target: number; achPct: number }[];
+  byCategory: { category: string; revenue: number; target: number }[];
+  scope: string;
+};
+
+export type MonthlyPanel = {
+  month: string;
+  rows: { month: string; dept: string; revenue: number; target: number; gap: number; achPct: number }[];
+  scope: string;
+};
+
+export type PlgpRow = {
+  month: string;
+  dept: string;
+  revenue: number;
+  cost: number;
+  gp: number;
+  gpRateTp: number;
+  gpRateCp3: number;
+  priceEffectWan: number;
+  costDeviationWan: number;
+};
+
+export type MacroIndicator = { indicator: string; region: string; value: number; yoy: string; trend: string };
+
+export type LedgerEntryDTO = {
+  id: string;
+  dept: string;
+  owner: string;
+  commitment: string;
+  due: string;
+  status: "open" | "done";
+  createdAt: string;
+};
+
+export function apiPanel<T>(token: string, path: string): Promise<T> {
+  return json(fetch(`/api/panel/${path}`, { headers: authHeaders(token) }));
+}
+
+// ---------- 问一问(SSE) ----------
+
 export async function apiChatStream(
   token: string,
   message: string,
@@ -33,7 +87,7 @@ export async function apiChatStream(
 ): Promise<void> {
   const res = await fetch("/api/chat", {
     method: "POST",
-    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    headers: { ...authHeaders(token), "Content-Type": "application/json" },
     body: JSON.stringify({ message }),
   });
   if (!res.ok || !res.body) {
@@ -55,7 +109,7 @@ export async function apiChatStream(
       try {
         onEvent(JSON.parse(line.slice(5).trim()) as ChatEvent);
       } catch {
-        // 忽略解析失败的心跳/残帧
+        // 忽略解析失败的残帧
       }
     }
   }

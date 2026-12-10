@@ -111,12 +111,19 @@ export function monthTotals(dept?: string): MonthTotal[] {
 
 const GP_TP: Record<string, number> = { 华东: 0.27, 华南: 0.24, 华北: 0.21 }; // TP 口径毛利率(种子固定)
 
+/** 确定性抖动:同一 (month, dept) 永远同一数——面板和块工具必须读出同一个值 */
+function hashJitter(seed: string, mod: number, offset: number): number {
+  let h = 7;
+  for (const ch of seed) h = (h * 31 + ch.charCodeAt(0)) % 9973;
+  return (h % mod) + offset;
+}
+
 export function plgpRows(month: string, dept?: string) {
   const depts = dept ? [dept] : DEPT_LIST;
   return depts.map((d) => {
     const row = monthTotals(d).find((m) => m.month === month);
     const revenue = row?.revenue ?? 0;
-    const gpRateTp = GP_TP[d]! + (rand() - 0.5) * 0.006;
+    const gpRateTp = GP_TP[d]! + hashJitter(`${month}|${d}`, 7, -3) * 0.001; // ±0.3% 确定性抖动
     const gpRateCp3 = gpRateTp - 0.025; // CP3 剔除渠道返利,口径更严
     const gp = round(revenue * gpRateTp);
     const cost = round(revenue - gp);
@@ -128,9 +135,9 @@ export function plgpRows(month: string, dept?: string) {
       gp,
       gpRateTp: round(gpRateTp * 1000) / 10,
       gpRateCp3: round(gpRateCp3 * 1000) / 10,
-      // 教学拆解:价格施策效果与成本偏差(种子固定,生产来自量价分解)
-      priceEffectWan: round((rand() * 40 - 10) * 10) / 10,
-      costDeviationWan: round((rand() * 30 - 5) * 10) / 10,
+      // 教学拆解:价格施策效果与成本偏差(确定性,生产来自量价分解)
+      priceEffectWan: round((hashJitter(`price|${month}|${d}`, 50, -10)) * 10) / 10,
+      costDeviationWan: round((hashJitter(`cost|${month}|${d}`, 35, -5)) * 10) / 10,
     };
   });
 }

@@ -20,11 +20,26 @@ import { bearerIdentity, normalizeIdentity, signToken } from "./auth.ts";
 import { AuditLog } from "./audit.ts";
 import { env } from "./env.ts";
 import { createCenterSession, currentModel, getModelRuntime, pickModelAtBoot, type SessionHolder } from "./agent/session.ts";
+import {
+  MACRO_INDICATORS,
+  dayTotals,
+  last7Series,
+  latestDates,
+  ledgerStore,
+  monthTotals,
+  plgpRows,
+  todayStr,
+} from "./base/factbase.ts";
 
 const audit = new AuditLog();
 const holders = new Map<string, SessionHolder>();
 
 const app = new Hono();
+
+/** 面板数据边界:部门长永远锁本部门;其他角色可看全部(与工具层同一规则) */
+function panelDept(identity: Identity): string | undefined {
+  return identity.role === "manager" ? identity.dept : undefined;
+}
 
 function auth(c: Context): Identity | null {
   return bearerIdentity(c.req.header("Authorization"), env.tokenSecret);
@@ -55,6 +70,87 @@ app.get("/api/me", (c) => {
   const identity = auth(c);
   if (!identity) return c.json({ error: "未登录" }, 401);
   return c.json({ identity, tools: ROLE_TOOLS[identity.role] });
+});
+
+// ---------- 驾驶舱面板(直读底座,不过 LLM;与块工具同一事实库、同一边界) ----------
+
+app.get("/api/panel/summary", (c) => {
+  const identity = auth(c);
+  if (!identity) return c.json({ error: "未登录" }, 401);
+  const dept = panelDept(identity);
+  const today = todayStr();
+  const month = today.slice(0, 7);
+
+  const day = dayTotals(today, dept);
+  const dayAch = day ? Math.round((day.revenue / day.target) * 1000) / 10 : null;
+
+  const mrows = monthTotals(dept).filter((m) => m.month === month);
+  const mRev = mrows.reduce((s, r) => s + r.revenue, 0);
+  const mTar = mrows.reduce((s, r) => s + r.target, 0);
+  const mAch = mTar ? Math.round((mRev / mTar) * 1000) / 10 : null;
+
+  let gpRateTp: number | null = null;
+  let gpRateCp3: number | null = null;
+  if (identity.role !== "manager") {
+    const rows = plgpRows(month, dept);
+    const rev = rows.reduce((s, r) => s + r.revenue, 0);
+    const gpTp = rows.reduce((s, r) => s + r.gp, 0);
+    const gpCp3 = rows.reduce((s, r) => s + Math.round(r.revenue * (r.gpRateCp3 / 100)), 0);
+    gpRateTp = rev ? Math.round((gpTp / rev) * 1000) / 10 : null;
+    gpRateCp3 = rev ? Math.round((gpCp3 / rev) * 1000) / 10 : null;
+  }
+
+  const openLedger = ledgerStore.list(dept).filter((e) => e.status === "open").length;
+
+  return c.json({
+    scope: dept ?? "全公司",
+    today: day ? { revenue: day.revenue, target: day.target, achPct: dayAch } : null,
+    month: { revenue: mRev, target: mTar, gap: mRev - mTar, achPct: mAch },
+    gpRateTp,
+    gpRateCp3,
+    openLedger,
+  });
+});
+
+app.get("/api/panel/daily", (c) => {
+  const identity = auth(c);
+  if (!identity) return c.json({ error: "未登录" }, 401);
+  const dept = panelDept(identity);
+  const dates = latestDates();
+  const day = dayTotals(dates[dates.length - 1]!, dept);
+  return c.json({ series: last7Series(dept), byCategory: day?.byCategory ?? [], scope: dept ?? "全公司" });
+});
+
+app.get("/api/panel/monthly", (c) => {
+  const identity = auth(c);
+  if (!identity) return c.json({ error: "未登录" }, 401);
+  const dept = panelDept(identity);
+  const month = todayStr().slice(0, 7);
+  const rows = monthTotals(dept).filter((m) => m.month === month);
+  return c.json({ month, rows, scope: dept ?? "全公司" });
+});
+
+app.get("/api/panel/plgp", (c) => {
+  const identity = auth(c);
+  if (!identity) return c.json({ error: "未登录" }, 401);
+  if (identity.role === "manager") return c.json({ error: "部门长无 PL/GP 视图" }, 403);
+  const dept = panelDept(identity);
+  const month = todayStr().slice(0, 7);
+  return c.json({ month, rows: plgpRows(month, dept), scope: dept ?? "全公司" });
+});
+
+app.get("/api/panel/macro", (c) => {
+  const identity = auth(c);
+  if (!identity) return c.json({ error: "未登录" }, 401);
+  if (identity.role === "manager") return c.json({ error: "部门长无宏观视图" }, 403);
+  return c.json({ indicators: MACRO_INDICATORS });
+});
+
+app.get("/api/panel/ledger", (c) => {
+  const identity = auth(c);
+  if (!identity) return c.json({ error: "未登录" }, 401);
+  const dept = panelDept(identity);
+  return c.json({ entries: ledgerStore.list(dept), scope: dept ?? "全公司" });
 });
 
 // ---------- 对话(SSE) ----------
