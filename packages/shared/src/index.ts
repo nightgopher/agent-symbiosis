@@ -1,0 +1,106 @@
+/**
+ * @agent-symbiosis/shared
+ * 全栈共享:角色体系、能力块契约 v0、API DTO、错误语义。
+ * 前后端单一真相源——改这里,两端类型同步变。
+ */
+
+// ---------- 角色体系 ----------
+
+/** 教学三角色:参谋看全貌、部门长看本域、总经理看全局结论 */
+export const ROLES = ["bp", "manager", "gm"] as const;
+export type Role = (typeof ROLES)[number];
+
+export const ROLE_LABELS: Record<Role, string> = {
+  bp: "参谋",
+  manager: "部门长",
+  gm: "总经理",
+};
+
+/** 登录身份。注意:identity 只在服务端流转,LLM 无法伪造它 */
+export type Identity = {
+  user: string;
+  role: Role;
+  /** 部门长必填(数据级过滤的边界);其他角色为空 */
+  dept?: string;
+};
+
+export const DEPTS = ["华东", "华南", "华北"] as const;
+
+// ---------- 能力块契约 v0 ----------
+
+/** 能力块工具的注册 ID(即 pi 工具名) */
+export type ToolId =
+  | "daily_sales"
+  | "monthly_sales"
+  | "plgp"
+  | "macro"
+  | "ledger_read"
+  | "ledger_write";
+
+/** 契约要求的三类可区分错误 */
+export type BlockErrorCode = "PERMISSION_DENIED" | "DATA_MISSING" | "UPSTREAM_DOWN";
+
+export type BlockMeta = {
+  block: string;
+  /** 数据时间范围,如 "2026-11" */
+  timeframe?: string;
+  /** 引用的口径名,保证跨块同数 */
+  basis?: string;
+};
+
+/** 所有块统一的返回形状:结构化出参,拒绝散文 */
+export type BlockResult<T = unknown> =
+  | { ok: true; data: T; meta: BlockMeta }
+  | { ok: false; error: { code: BlockErrorCode; message: string } };
+
+// ---------- 角色 → 能力矩阵(工具层可见性) ----------
+
+/** 部门长看不到 PL/GP 与宏观块——工具不可见,LLM 根本不会调用它 */
+export const ROLE_TOOLS: Record<Role, ToolId[]> = {
+  bp: ["daily_sales", "monthly_sales", "plgp", "macro", "ledger_read", "ledger_write"],
+  manager: ["daily_sales", "monthly_sales", "ledger_read"],
+  gm: ["daily_sales", "monthly_sales", "plgp", "macro", "ledger_read", "ledger_write"],
+};
+
+/** 工具 ID → 展示名(前端能力条用) */
+export const TOOL_LABELS: Record<ToolId, string> = {
+  daily_sales: "日销售分析",
+  monthly_sales: "月销售分析",
+  plgp: "PL/GP 分析",
+  macro: "宏观·外部",
+  ledger_read: "对策台账·读",
+  ledger_write: "对策台账·写",
+};
+
+// ---------- API DTO ----------
+
+export type LoginRequest = { user: string; role: Role; dept?: string };
+export type LoginResponse = { token: string; identity: Identity };
+export type MeResponse = { identity: Identity; tools: ToolId[] };
+export type ErrorResponse = { error: string };
+
+/**
+ * SSE 聊天事件流。
+ * tool_start/tool_end 由服务端工具包装器直接发出——
+ * 教学点:块调用对用户完全可见,这正是"人看着中央调度"的体验。
+ */
+export type ChatEvent =
+  | { type: "delta"; text: string }
+  | { type: "tool_start"; tool: ToolId; label: string; args: Record<string, unknown> }
+  | { type: "tool_end"; tool: ToolId; label: string; ok: boolean; durationMs: number; summary?: string }
+  | { type: "done"; text: string }
+  | { type: "error"; message: string };
+
+// ---------- 审计 ----------
+
+export type AuditRecord = {
+  ts: string;
+  user: string;
+  role: Role;
+  tool: ToolId;
+  args: Record<string, unknown>;
+  ok: boolean;
+  durationMs: number;
+  /** 结果摘要(给审计看,不给 LLM 看) */
+  summary: string;
+};

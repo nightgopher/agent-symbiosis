@@ -66,12 +66,47 @@ graph TD
 
 详见 [docs/architecture.md](docs/architecture.md)。
 
+## 仓库结构
+
+```
+agent-symbiosis/
+├── apps/
+│   ├── server/            # 中央智能体服务(Node + pi SDK + Hono)
+│   │   └── src/
+│   │       ├── agent/session.ts    # 每用户一个 pi 会话(noTools:builtin,只有块工具)
+│   │       ├── blocks/             # 能力块 = pi 自定义工具(鉴权→审计→SSE 统一包装)
+│   │       ├── base/factbase.ts    # 共用底座 mock(种子数据,跨块同数)
+│   │       ├── auth.ts             # demo 认证(HMAC token;生产换 SSO,identity 结构不变)
+│   │       ├── audit.ts            # 审计日志(内存 + jsonl)
+│   │       └── index.ts            # REST + SSE 入口
+│   └── web/               # 前端(Vite + React + TS)
+│       └── src/App.tsx    # 登录(选角色)→ 对话(块调用卡片实时可见)
+├── packages/
+│   └── shared/            # 角色、块契约 v0、错误语义、API DTO(前后端单一真相源)
+└── docs/architecture.md   # 方法论主体文档
+```
+
+## 快速开始
+
+```bash
+pnpm install
+pnpm dev:server     # http://localhost:8800(需已配置模型凭据,如 ANTHROPIC_API_KEY 或 pi login)
+pnpm dev:web        # http://localhost:5800(开发模式,代理 /api)
+```
+
+生产模式:`pnpm --filter @agent-symbiosis/web build` 后直接起 server,同一端口托管前端静态产物。
+
+**演示要点**:分别以参谋 / 部门长(华东)/ 总经理 登录,问同一句"这个月差多少,为什么"——
+看到的能力块数量不同、部门长越权查别的部门会被 `PERMISSION_DENIED` 拦截,而数字对得上同一份底座。
+
 ## Roadmap
 
-- [x] 方法论 v0(本 README + 架构文档)
-- [ ] 能力块契约规范 v0(Block Spec)
-- [ ] POC:中央会话 + 2 个示例块 + 三角色鉴权演示
+- [x] 方法论 v0(README + 架构文档)
+- [x] 能力块契约规范 v0(shared 类型 + docs)
+- [x] POC 骨架:中央会话 + 6 个示例块工具 + 三角色鉴权 + 审计
+- [ ] 前端打磨(impeccable)
 - [ ] 教学工作坊材料(课件 / 演练脚本)
+- [ ] 部署 playbook(systemd + nginx + 安全组)
 
 ## License
 
