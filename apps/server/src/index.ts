@@ -19,7 +19,7 @@ import { ROLE_LABELS, ROLE_TOOLS, type ChatEvent, type Identity, type LoginReque
 import { bearerIdentity, normalizeIdentity, signToken } from "./auth.ts";
 import { AuditLog } from "./audit.ts";
 import { env } from "./env.ts";
-import { createCenterSession, currentModel, getModelRuntime, pickModelAtBoot, runBriefing, type SessionHolder } from "./agent/session.ts";
+import { createCenterSession, currentModel, getModelRuntime, pickModelAtBoot, type SessionHolder } from "./agent/session.ts";
 import {
   MACRO_INDICATORS,
   dayTotals,
@@ -33,8 +33,6 @@ import {
 
 const audit = new AuditLog();
 const holders = new Map<string, SessionHolder>();
-/** 简报并发保护:同一用户同时只跑一个简报 */
-const briefingBusy = new Set<string>();
 
 const app = new Hono();
 
@@ -200,45 +198,6 @@ app.post("/api/chat", async (c) => {
       unsub();
       closed = true;
       holder.busy = false;
-    }
-  });
-});
-
-// ---------- 智能简报(一次性 agent 任务:首屏简报 / 面板解读) ----------
-
-app.post("/api/briefing", async (c) => {
-  const identity = auth(c);
-  if (!identity) return c.json({ error: "未登录" }, 401);
-  if (!currentModel()) return c.json({ error: "未配置模型凭据" }, 500);
-  const body = await c.req.json<{ scope?: string }>().catch(() => ({}) as { scope?: string });
-  const rawScope = body?.scope;
-  const scope =
-    rawScope && ROLE_TOOLS[identity.role].includes(rawScope as never) ? (rawScope as import("@agent-symbiosis/shared").ToolId) : undefined;
-  if (briefingBusy.has(identity.user)) {
-    return c.json({ error: "已有一个简报在生成中" }, 409);
-  }
-
-  return streamSSE(c, async (stream) => {
-    let closed = false;
-    const emit = (e: import("@agent-symbiosis/shared").ChatEvent) => {
-      if (closed) return;
-      void stream.writeSSE({ data: JSON.stringify(e) }).catch(() => {});
-    };
-    briefingBusy.add(identity.user);
-    try {
-      const { text, dispose } = await runBriefing(identity, audit, emit, scope);
-      closed = true;
-      await stream.writeSSE({
-        data: JSON.stringify({ type: "done", text } satisfies import("@agent-symbiosis/shared").ChatEvent),
-      });
-      dispose();
-    } catch (err) {
-      await stream.writeSSE({
-        data: JSON.stringify({ type: "error", message: String(err) } satisfies import("@agent-symbiosis/shared").ChatEvent),
-      });
-    } finally {
-      briefingBusy.delete(identity.user);
-      closed = true;
     }
   });
 });

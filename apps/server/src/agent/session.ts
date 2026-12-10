@@ -17,7 +17,7 @@ import {
   SessionManager,
   type AgentSession,
 } from "@earendil-works/pi-coding-agent";
-import { ROLE_LABELS, type ChatEvent, type Identity, type ToolId } from "@agent-symbiosis/shared";
+import { ROLE_LABELS, type ChatEvent, type Identity } from "@agent-symbiosis/shared";
 import type { AuditLog } from "../audit.ts";
 import { env } from "../env.ts";
 import { buildBlockTools } from "../blocks/index.ts";
@@ -91,65 +91,6 @@ export type SessionHolder = {
   subscribe: (fn: (e: ChatEvent) => void) => () => void;
   dispose: () => void;
 };
-
-/** 简报模式的系统提示词:同一套块工具,不同角色任务 */
-function briefingPrompt(identity: Identity, scope?: ToolId): string {
-  const roleLabel = ROLE_LABELS[identity.role];
-  const scopeLine = scope ? `\n本次任务:只围绕「${scope}」这一个能力块生成解读。` : "";
-  return `你是企业经营分析系统的中央智能体,正在为用户生成一段**即时的经营解读**。
-当前用户:${identity.user}(角色:${roleLabel})。${scopeLine}
-
-要求:
-1. 先用工具查数(一切数字必须来自工具返回,禁止编造)。
-2. 输出 ≤180 字的解读:开头一句结论,中间给 2-3 个关键数字(注明口径/时间),最后给一句判断和一个行动建议(用"建议:"引出)。
-3. 不要输出标题和 markdown 标记,直接给正文;不要复述你调用了哪些工具。`;
-}
-
-/**
- * 一次性简报会话:同一套块工具与审计,独立的简报提示词,用完即弃。
- * 与主会话(问一问)隔离——简报是短任务,不污染对话历史。
- */
-export async function runBriefing(
-  identity: Identity,
-  audit: AuditLog,
-  emit: (e: ChatEvent) => void,
-  scope?: ToolId,
-): Promise<{ text: string; dispose: () => void }> {
-  const loader = new DefaultResourceLoader({
-    cwd: process.cwd(),
-    agentDir: getAgentDir(),
-    systemPromptOverride: () => briefingPrompt(identity, scope),
-    appendSystemPromptOverride: () => [],
-  });
-  await loader.reload();
-
-  const { session } = await createAgentSession({
-    model: currentModel() ?? undefined,
-    thinkingLevel: env.thinkingLevel,
-    modelRuntime: await getModelRuntime(),
-    noTools: "builtin",
-    customTools: buildBlockTools(identity, audit, emit),
-    resourceLoader: loader,
-    sessionManager: SessionManager.inMemory(),
-  });
-
-  const unsub = session.subscribe((event) => {
-    if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
-      emit({ type: "delta", text: event.assistantMessageEvent.delta });
-    }
-  });
-
-  const task = scope
-    ? `请解读「${scope}」能力块的当前数据,给出结论、关键数字与行动建议。`
-    : "请生成今日经营简报:覆盖销售进度、毛利与外部环境(按你的可见范围),最后给一句总体判断和一个行动建议。";
-  try {
-    await session.prompt(task);
-    return { text: session.getLastAssistantText() ?? "", dispose: () => { unsub(); session.dispose(); } };
-  } catch (err) {
-    session.dispose();
-    throw err;
-  }
-}
 
 export async function createCenterSession(identity: Identity, audit: AuditLog): Promise<SessionHolder> {
   const listeners = new Set<(e: ChatEvent) => void>();

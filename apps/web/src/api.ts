@@ -106,6 +106,7 @@ async function consumeSse(res: Response, onEvent: (e: ChatEvent) => void): Promi
   }
 }
 
+/** 对话 SSE:服务端事件 delta / tool_start / tool_end / done / error */
 export async function apiChatStream(
   token: string,
   message: string,
@@ -115,20 +116,6 @@ export async function apiChatStream(
     method: "POST",
     headers: { ...authHeaders(token), "Content-Type": "application/json" },
     body: JSON.stringify({ message }),
-  });
-  await consumeSse(res, onEvent);
-}
-
-/** 智能简报:scope=undefined 生成首屏总简报;传 ToolId 生成单面板解读 */
-export async function apiBriefingStream(
-  token: string,
-  scope: string | undefined,
-  onEvent: (e: ChatEvent) => void,
-): Promise<void> {
-  const res = await fetch("/api/briefing", {
-    method: "POST",
-    headers: { ...authHeaders(token), "Content-Type": "application/json" },
-    body: JSON.stringify({ scope }),
   });
   await consumeSse(res, onEvent);
 }

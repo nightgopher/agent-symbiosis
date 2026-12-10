@@ -4,10 +4,13 @@ import { ROLE_LABELS, type Identity, type MeResponse } from "@shared/index";
 import { apiMe, apiReset } from "./api.ts";
 import { Login } from "./components/Login.tsx";
 import { Dashboard } from "./components/Dashboard.tsx";
-import { AskDrawer } from "./components/AskDrawer.tsx";
+import { ChatPage } from "./components/ChatPage.tsx";
 import { AuditDrawer } from "./components/AuditDrawer.tsx";
 
 const AUTH_KEY = "agent-symbiosis.auth";
+
+// 必须在 loadAuth 清理 URL 之前捕获视图参数
+const INITIAL_VIEW = new URLSearchParams(location.search).get("view") === "chat" ? "chat" : "overview";
 
 function loadAuth(): { token: string; identity: Identity } | null {
   // 演示直登:?demo-token=<login 返回的 token> —— 给客户演示可直接分享带身份的链接
@@ -32,7 +35,7 @@ function loadAuth(): { token: string; identity: Identity } | null {
 export default function App() {
   const [auth, setAuth] = useState<{ token: string; identity: Identity } | null>(loadAuth);
   const [me, setMe] = useState<MeResponse | null>(null);
-  const [askOpen, setAskOpen] = useState(false);
+  const [view, setView] = useState<"overview" | "chat">(INITIAL_VIEW);
   const [auditOpen, setAuditOpen] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
 
@@ -74,13 +77,14 @@ export default function App() {
           </div>
           <div className="as-nav-divider" />
           <nav className="as-nav-links">
-            <button className="as-nav-link active">总览</button>
-            <button className="as-nav-link" onClick={() => setAuditOpen(true)}>审计日志</button>
-            <button
-              className="as-nav-link"
-              onClick={() => document.getElementById("ledger-card")?.scrollIntoView({ behavior: "smooth", block: "start" })}
-            >
-              对策台账
+            <button className={`as-nav-link ${view === "overview" ? "active" : ""}`} onClick={() => setView("overview")}>
+              总览
+            </button>
+            <button className={`as-nav-link ${view === "chat" ? "active" : ""}`} onClick={() => setView("chat")}>
+              问一问
+            </button>
+            <button className="as-nav-link" onClick={() => setAuditOpen(true)}>
+              审计日志
             </button>
           </nav>
           <div className="as-nav-actions">
@@ -88,7 +92,6 @@ export default function App() {
               {ROLE_LABELS[identity.role]}
               {identity.dept ? ` · ${identity.dept}` : ""} · {identity.user}
             </span>
-            <Button type="primary" onClick={() => setAskOpen(true)}>问一问</Button>
             <Button
               onClick={() => {
                 void apiReset(token);
@@ -109,17 +112,14 @@ export default function App() {
         </div>
       </header>
 
-      <main className="content">
-        <Dashboard token={token} identity={identity} refreshKey={refreshKey} />
+      <main className={view === "overview" ? "content" : "chatpage-main"}>
+        {view === "overview" ? (
+          <Dashboard token={token} identity={identity} refreshKey={refreshKey} />
+        ) : (
+          <ChatPage token={token} identity={identity} />
+        )}
       </main>
 
-      <AskDrawer
-        open={askOpen}
-        onClose={() => setAskOpen(false)}
-        token={token}
-        role={identity.role}
-        onSettled={() => setRefreshKey((k) => k + 1)}
-      />
       <AuditDrawer open={auditOpen} onClose={() => setAuditOpen(false)} token={token} />
     </div>
   );
