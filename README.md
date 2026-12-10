@@ -104,9 +104,17 @@ pnpm dev:web        # http://localhost:5800(开发模式,代理 /api)
 - [x] 方法论 v0(README + 架构文档)
 - [x] 能力块契约规范 v0(shared 类型 + docs)
 - [x] POC 骨架:中央会话 + 6 个示例块工具 + 三角色鉴权 + 审计
-- [ ] 前端打磨(impeccable)
+- [x] 前端打磨(驾驶舱 + 问一问抽屉,meter 风格)
+- [x] 生产部署:https://symbiosis.hwj123hwj.asia(CI/CD 自动上线)
 - [ ] 教学工作坊材料(课件 / 演练脚本)
-- [ ] 部署 playbook(systemd + nginx + 安全组)
+
+## 部署
+
+- **线上地址**:https://symbiosis.hwj123hwj.asia(HTTPS,Let's Encrypt 自动续期)
+- **CI/CD**:push `main` → GitHub Actions(typecheck → 构建 → rsync → systemd 重启 → 健康检查)
+- **服务器**:<SERVER_IP>(ai-video-studio,HK),systemd 服务 `agent-symbiosis`,Node 22 旁挂 `/opt/node22`
+- **nginx**:见 [deploy/nginx-symbiosis.conf](deploy/nginx-symbiosis.conf)(TLS 终结 → 反代 127.0.0.1:8000,SSE 直通)
+- **密钥**:模型 key 走 GitHub Secrets(`BIGMODEL_API_KEY`)→ 部署时写服务器,不进仓库
 
 ## License
 
