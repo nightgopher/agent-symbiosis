@@ -16,20 +16,23 @@ import {
 const wan = (n: number) => `${(n / 10000).toFixed(1)}万`;
 const pct = (v: number | null) => (v == null ? "—" : `${v}%`);
 
-const BLUE = "#2b5acf";
-const GRAY = "#b9c0cc";
+const BLUE = "#1d4ed8";
 const GREEN = "#166534";
 const ORANGE = "#92400e";
+const GRAY = "#b9c0cc";
 
-function KpiCard({ label, value, sub, color }: { label: string; value: string; sub?: string; color: string }) {
+/** Snapshot 快照卡:仿 meter 首屏——彩条顶边 + 彩色大数值 + 悬停上浮 */
+function SnapshotCard({ label, value, sub, color, icon }: { label: string; value: string; sub?: string; color: string; icon: string }) {
   return (
-    <div className="kpi">
-      <div className="kpi-label">
-        <span className="kpi-dot" style={{ background: color }} aria-hidden="true" />
-        {label}
+    <div className="as-snapshot" style={{ borderTopColor: color }}>
+      <div className="as-snapshot-top">
+        <div>
+          <div className="as-snapshot-label">{label}</div>
+          <div className="as-snapshot-value" style={{ color }}>{value}</div>
+        </div>
+        <div className="as-snapshot-icon" style={{ color }}>{icon}</div>
       </div>
-      <div className="kpi-value">{value}</div>
-      {sub && <div className="kpi-sub">{sub}</div>}
+      {sub && <div className="as-snapshot-sub">{sub}</div>}
     </div>
   );
 }
@@ -109,32 +112,35 @@ export function Dashboard({
     <div className="dash">
       <div className="dash-head">
         <h2>经营驾驶舱</h2>
-        <Tag color="blue">{summary?.scope ?? "…"}</Tag>
-        <span className="dim">面板直读底座;对话走右侧「问一问」——同一份事实库,数字一致。</span>
+        <span className="scope-chip">{summary?.scope ?? "…"}</span>
+        <span className="lede dim">面板直读底座;对话走右侧「问一问」——同一份事实库,数字一致。</span>
       </div>
 
       <div className="kpi-row">
-        <KpiCard
+        <SnapshotCard
           label="今日营收"
+          icon="☀"
+          color={BLUE}
           value={summary?.today ? wan(summary.today.revenue) : "—"}
           sub={summary?.today ? `目标 ${wan(summary.today.target)} · 达成 ${pct(summary.today.achPct)}` : undefined}
-          color={BLUE}
         />
-        <KpiCard
+        <SnapshotCard
           label="本月累计"
+          icon="▦"
+          color={(summary?.month.achPct ?? 0) >= 100 ? GREEN : ORANGE}
           value={summary ? wan(summary.month.revenue) : "—"}
           sub={summary ? `缺口 ${wan(summary.month.gap)} · 达成 ${pct(summary.month.achPct)}` : undefined}
-          color={(summary?.month.achPct ?? 0) >= 100 ? GREEN : ORANGE}
         />
         {canSee("plgp") && (
-          <KpiCard
+          <SnapshotCard
             label="毛利率(TP · CP3)"
+            icon="◈"
+            color={BLUE}
             value={summary?.gpRateTp != null ? `${summary.gpRateTp}%` : "—"}
             sub={summary?.gpRateCp3 != null ? `CP3 口径 ${summary.gpRateCp3}%` : undefined}
-            color={BLUE}
           />
         )}
-        <KpiCard label="未兑现承诺" value={summary ? String(summary.openLedger) : "—"} sub="来自对策台账" color={ORANGE} />
+        <SnapshotCard label="未兑现承诺" icon="⚑" color={ORANGE} value={summary ? String(summary.openLedger) : "—"} sub="来自对策台账" />
       </div>
 
       <div className="grid-2">
@@ -187,7 +193,7 @@ export function Dashboard({
         </div>
       )}
 
-      <Card title="对策台账 · 承诺与兑现" styles={{ header: { borderBottom: "none" } }}>
+      <Card title="对策台账 · 承诺与兑现" styles={{ header: { borderBottom: "none" } }} id="ledger-card">
         <Table<LedgerEntryDTO>
           size="small"
           rowKey="id"

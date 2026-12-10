@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Button, Tag } from "antd";
+import { Button } from "antd";
 import { ROLE_LABELS, type Identity, type MeResponse } from "@shared/index";
 import { apiMe, apiReset } from "./api.ts";
 import { Login } from "./components/Login.tsx";
@@ -63,39 +63,49 @@ export default function App() {
 
   return (
     <div className="shell">
-      <header className="topbar">
-        <div className="topbar-brand">
-          <span className="logo">⊕</span>
-          <div>
-            <div className="topbar-title">中央智能体</div>
-            <div className="topbar-sub">Agent Symbiosis · 经营分析</div>
+      <header className="as-nav">
+        <div className="as-nav-inner">
+          <div className="as-nav-brand">
+            <span className="as-nav-brand-icon">⊕</span>
+            <div>
+              <div className="as-nav-brand-text">中央智能体</div>
+              <div className="as-nav-brand-sub">Agent Symbiosis · 经营分析</div>
+            </div>
           </div>
-        </div>
-        <div className="topbar-actions">
-          <Tag color="blue" style={{ margin: 0 }}>
-            {ROLE_LABELS[identity.role]}
-            {identity.dept ? ` · ${identity.dept}` : ""} · {identity.user}
-          </Tag>
-          <Button type="primary" onClick={() => setAskOpen(true)}>
-            问一问
-          </Button>
-          <Button onClick={() => setAuditOpen(true)}>审计</Button>
-          <Button
-            onClick={() => {
-              void apiReset(token);
-              setRefreshKey((k) => k + 1);
-            }}
-          >
-            重置会话
-          </Button>
-          <Button
-            onClick={() => {
-              localStorage.removeItem(AUTH_KEY);
-              location.reload();
-            }}
-          >
-            退出
-          </Button>
+          <div className="as-nav-divider" />
+          <nav className="as-nav-links">
+            <button className="as-nav-link active">总览</button>
+            <button className="as-nav-link" onClick={() => setAuditOpen(true)}>审计日志</button>
+            <button
+              className="as-nav-link"
+              onClick={() => document.getElementById("ledger-card")?.scrollIntoView({ behavior: "smooth", block: "start" })}
+            >
+              对策台账
+            </button>
+          </nav>
+          <div className="as-nav-actions">
+            <span className="as-nav-tag">
+              {ROLE_LABELS[identity.role]}
+              {identity.dept ? ` · ${identity.dept}` : ""} · {identity.user}
+            </span>
+            <Button type="primary" onClick={() => setAskOpen(true)}>问一问</Button>
+            <Button
+              onClick={() => {
+                void apiReset(token);
+                setRefreshKey((k) => k + 1);
+              }}
+            >
+              重置会话
+            </Button>
+            <Button
+              onClick={() => {
+                localStorage.removeItem(AUTH_KEY);
+                location.reload();
+              }}
+            >
+              退出
+            </Button>
+          </div>
         </div>
       </header>
 
