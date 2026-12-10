@@ -12,10 +12,12 @@ Environment=PORT=8000
 Environment=MODEL=bigmodel/glm-5.3-flash
 Environment=THINKING_LEVEL=low
 Environment=WEB_DIST=../web/dist
-ExecStart=/opt/agent-symbiosis/node_modules/.bin/tsx src/index.ts
+ExecStart=/opt/node22/bin/node /opt/agent-symbiosis/apps/server/node_modules/tsx/dist/cli.mjs src/index.ts
 Restart=always
 RestartSec=3
 # 日志进 journald: journalctl -u agent-symbiosis -f
+
+# 注意:/opt/node22 为旁挂 Node 22(≥22.15,undici8 需要 zstd);系统 node 20 未动
 
 [Install]
 WantedBy=multi-user.target
