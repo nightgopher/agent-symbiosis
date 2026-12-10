@@ -54,8 +54,14 @@ jobs:
             -e "ssh -i ~/.ssh/deploy_key -o BatchMode=yes" \
             apps/web/dist/ "root@<SERVER_IP>:/opt/agent-symbiosis/apps/web/dist/"
 
+      - name: 检查模型 key 是否配置
+        id: model_key
+        env:
+          HAS_KEY: ${{ secrets.BIGMODEL_API_KEY != '' }}
+        run: echo "has_key=$HAS_KEY" >> "$GITHUB_OUTPUT"
+
       - name: 模型配置(有 key 才写)
-        if: ${{ secrets.BIGMODEL_API_KEY != '' }}
+        if: steps.model_key.outputs.has_key == 'true'
         env:
           BIGMODEL_API_KEY: ${{ secrets.BIGMODEL_API_KEY }}
         run: |
