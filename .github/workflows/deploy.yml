@@ -1,0 +1,82 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+
+      - name: 类型检查
+        run: pnpm -r typecheck
+
+      - name: 构建前端
+        run: pnpm --filter @agent-symbiosis/web build
+
+      - name: 配置 SSH
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H <SERVER_IP> >> ~/.ssh/known_hosts 2>/dev/null
+
+      - name: 同步代码到服务器
+        run: |
+          rsync -az --delete \
+            -e "ssh -i ~/.ssh/deploy_key -o BatchMode=yes" \
+            --exclude node_modules --exclude .git --exclude logs \
+            --exclude "apps/web/dist" --exclude "*.pen" \
+            ./ "root@<SERVER_IP>:/opt/agent-symbiosis/"
+
+      - name: 同步前端构建产物
+        run: |
+          rsync -az --delete \
+            -e "ssh -i ~/.ssh/deploy_key -o BatchMode=yes" \
+            apps/web/dist/ "root@<SERVER_IP>:/opt/agent-symbiosis/apps/web/dist/"
+
+      - name: 模型配置(有 key 才写)
+        if: ${{ secrets.BIGMODEL_API_KEY != '' }}
+        env:
+          BIGMODEL_API_KEY: ${{ secrets.BIGMODEL_API_KEY }}
+        run: |
+          SSH="ssh -i ~/.ssh/deploy_key -o BatchMode=yes root@<SERVER_IP>"
+          $SSH "mkdir -p /root/.pi/agent"
+          printf '{"providers":{"bigmodel":{"api":"openai-completions","apiKey":"%s","baseUrl":"https://open.bigmodel.cn/api/paas/v4","models":[{"id":"glm-5.3-flash","name":"GLM-5.3-Flash","contextWindow":131072,"maxTokens":16384,"reasoning":false,"input":["text"],"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0}},{"id":"glm-5.3","name":"GLM-5.3","contextWindow":131072,"maxTokens":16384,"reasoning":false,"input":["text"],"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0}}]}}}' "$BIGMODEL_API_KEY" \
+            | $SSH "cat > /root/.pi/agent/models.json && chmod 600 /root/.pi/agent/models.json"
+
+      - name: 安装依赖并重启服务
+        run: |
+          ssh -i ~/.ssh/deploy_key -o BatchMode=yes root@<SERVER_IP> '
+            set -e
+            cd /opt/agent-symbiosis
+            export COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+            pnpm install --frozen-lockfile > /dev/null
+            systemctl restart agent-symbiosis
+            sleep 4
+            systemctl is-active agent-symbiosis
+          '
+
+      - name: 健康检查
+        run: |
+          ssh -i ~/.ssh/deploy_key -o BatchMode=yes root@<SERVER_IP> \
+            'curl -sf --retry 5 --retry-delay 2 http://127.0.0.1:8000/api/health'

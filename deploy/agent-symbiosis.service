@@ -1,0 +1,21 @@
+[Unit]
+Description=Agent Symbiosis 中央智能体演示服务
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/agent-symbiosis/apps/server
+# pi SDK 读取 /root/.pi/agent 的模型配置
+Environment=HOME=/root
+Environment=PORT=8000
+Environment=MODEL=bigmodel/glm-5.3-flash
+Environment=THINKING_LEVEL=low
+Environment=WEB_DIST=../web/dist
+ExecStart=/opt/agent-symbiosis/node_modules/.bin/tsx src/index.ts
+Restart=always
+RestartSec=3
+# 日志进 journald: journalctl -u agent-symbiosis -f
+
+[Install]
+WantedBy=multi-user.target
