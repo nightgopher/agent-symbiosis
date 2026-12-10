@@ -23,6 +23,8 @@ const SUGGESTIONS = {
   gm: ["给一句本月结论", "谁该被表扬,谁该补位?"],
 } satisfies Record<string, string[]>;
 
+const FOLLOWUPS = ["展开讲讲依据", "给一个具体行动建议", "这个判断的风险点在哪?", "记到对策台账"];
+
 export function AskDrawer({
   open,
   onClose,
@@ -142,6 +144,16 @@ export function AskDrawer({
           ),
         )}
         {busy && <div className="dim small ask-thinking">中央调度中…</div>}
+        {!busy && msgs.length > 0 && msgs[msgs.length - 1]?.kind === "assistant" && (
+          <div className="ask-empty">
+            <span className="dim small">追问:</span>
+            {FOLLOWUPS.map((s) => (
+              <button key={s} className="suggestion" onClick={() => void send(s)}>
+                {s}
+              </button>
+            ))}
+          </div>
+        )}
         {error && <div className="ask-error">{error}</div>}
       </div>
     </Drawer>

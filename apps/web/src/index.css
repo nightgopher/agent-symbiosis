@@ -172,6 +172,49 @@ a { color: var(--color-brand); }
 .macro-name { flex: 1; }
 .macro-value { font-weight: 680; font-variant-numeric: tabular-nums; }
 
+/* ---------- 智能简报 / 面板解读 ---------- */
+.briefing {
+  background: var(--color-bg-white);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-card);
+  padding: 16px 18px;
+}
+.briefing-head { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+.briefing-badge {
+  font-size: 12px; font-weight: 700; color: var(--color-brand);
+  background: var(--color-brand-soft); border: 1px solid var(--color-brand-border);
+  border-radius: 999px; padding: 3px 12px; white-space: nowrap;
+}
+.briefing-head .spacer { flex: 1; }
+.briefing-text { font-size: 15px; line-height: 1.8; min-height: 27px; white-space: pre-wrap; }
+.caret {
+  display: inline-block; width: 2px; height: 1.05em; background: var(--color-brand);
+  vertical-align: -0.15em; margin-left: 2px; animation: blink 1s step-end infinite;
+}
+@keyframes blink { 50% { opacity: 0; } }
+.briefing-tools, .briefing .brief-tools { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.brief-tool {
+  font-size: 12px; border-radius: 999px; padding: 2px 10px;
+  background: var(--color-brand-soft); border: 1px solid var(--color-brand-border); color: var(--color-text-medium);
+}
+.brief-tool.ok { background: #f2faf5; border-color: #bfe3cd; color: var(--color-success); }
+.brief-tool.fail { background: var(--color-danger-light); border-color: #ecb4b0; color: var(--color-danger); }
+
+.interpret {
+  font-size: 12px; font-weight: 600; cursor: pointer;
+  color: var(--color-brand); background: var(--color-brand-soft);
+  border: 1px solid var(--color-brand-border); border-radius: 999px; padding: 3px 12px;
+  transition: filter .16s ease;
+}
+.interpret:hover { filter: brightness(.96); }
+.interpret.on { background: var(--color-brand); color: var(--color-brand-ink); border-color: var(--color-brand); }
+
+.brief { margin-top: 12px; padding: 12px 14px; background: var(--color-brand-soft); border: 1px solid var(--color-brand-border); border-radius: 10px; }
+.brief .briefing-tools { margin-top: 0; margin-bottom: 8px; }
+.brief-text { font-size: 14px; line-height: 1.8; white-space: pre-wrap; color: var(--color-text-dark); }
+.brief-error { display: flex; gap: 10px; align-items: center; margin-top: 8px; font-size: 13px; }
+
 /* =========================================
    登录
    ========================================= */

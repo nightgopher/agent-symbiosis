@@ -78,18 +78,9 @@ export function apiPanel<T>(token: string, path: string): Promise<T> {
   return json(fetch(`/api/panel/${path}`, { headers: authHeaders(token) }));
 }
 
-// ---------- 问一问(SSE) ----------
+// ---------- 问一问 / 智能简报(SSE) ----------
 
-export async function apiChatStream(
-  token: string,
-  message: string,
-  onEvent: (e: ChatEvent) => void,
-): Promise<void> {
-  const res = await fetch("/api/chat", {
-    method: "POST",
-    headers: { ...authHeaders(token), "Content-Type": "application/json" },
-    body: JSON.stringify({ message }),
-  });
+async function consumeSse(res: Response, onEvent: (e: ChatEvent) => void): Promise<void> {
   if (!res.ok || !res.body) {
     const body = await res.json().catch(() => ({}));
     throw new Error((body as { error?: string }).error ?? `请求失败(${res.status})`);
@@ -113,4 +104,31 @@ export async function apiChatStream(
       }
     }
   }
+}
+
+export async function apiChatStream(
+  token: string,
+  message: string,
+  onEvent: (e: ChatEvent) => void,
+): Promise<void> {
+  const res = await fetch("/api/chat", {
+    method: "POST",
+    headers: { ...authHeaders(token), "Content-Type": "application/json" },
+    body: JSON.stringify({ message }),
+  });
+  await consumeSse(res, onEvent);
+}
+
+/** 智能简报:scope=undefined 生成首屏总简报;传 ToolId 生成单面板解读 */
+export async function apiBriefingStream(
+  token: string,
+  scope: string | undefined,
+  onEvent: (e: ChatEvent) => void,
+): Promise<void> {
+  const res = await fetch("/api/briefing", {
+    method: "POST",
+    headers: { ...authHeaders(token), "Content-Type": "application/json" },
+    body: JSON.stringify({ scope }),
+  });
+  await consumeSse(res, onEvent);
 }
