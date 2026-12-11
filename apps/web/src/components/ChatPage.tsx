@@ -12,7 +12,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { EChartsOption } from "echarts";
 import { ROLE_LABELS, TOOL_LABELS, type ChartSpec, type ChatEvent, type Identity, type ToolId } from "@shared/index";
-import { apiChatStream, apiReset } from "../api.ts";
+import { apiChatLast, apiChatStream, apiReset } from "../api.ts";
 import { Chart } from "./Chart.tsx";
 
 type ToolRow = { tool: ToolId | string; label: string; state: "running" | "ok" | "fail"; summary?: string; durationMs?: number };
@@ -97,6 +97,46 @@ export function ChatPage({ token, identity }: { token: string; identity: Identit
     } catch { /* 配额满忽略 */ }
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight });
   }, [msgs, storeKey]);
+
+  // 断线自愈:恢复会话时若上一条是流中断留下的空回答,从服务端轮询补齐
+  const healedRef = useRef(false);
+  useEffect(() => {
+    if (healedRef.current) return;
+    healedRef.current = true;
+    const last = msgs[msgs.length - 1];
+    if (!last || last.role !== "assistant" || last.text.trim()) return;
+    let tries = 0;
+    const timer = setInterval(() => {
+      tries += 1;
+      if (tries > 30) {
+        clearInterval(timer);
+        setMsgs((m) => {
+          const next = [...m];
+          const cur = next[next.length - 1];
+          if (cur?.role === "assistant" && !cur.text.trim()) {
+            next[next.length - 1] = { ...cur, error: "回答未能恢复,请重置会话后重试", streaming: false };
+          }
+          return next;
+        });
+        return;
+      }
+      apiChatLast(token)
+        .then((d) => {
+          setMsgs((m) => {
+            const next = [...m];
+            const cur = next[next.length - 1];
+            if (cur?.role === "assistant" && !cur.text.trim() && d.text) {
+              next[next.length - 1] = { ...cur, text: d.text, streaming: false };
+            }
+            return next;
+          });
+          if (d.text && !d.busy) clearInterval(timer);
+        })
+        .catch(() => clearInterval(timer));
+    }, 3000);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // 模型徽章
   useEffect(() => {

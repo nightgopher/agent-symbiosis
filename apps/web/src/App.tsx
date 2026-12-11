@@ -145,7 +145,10 @@ export default function App() {
 
       <main className={view === "chat" ? "chatpage-main" : "content"}>
         {view === "overview" && <Dashboard token={token} identity={identity} tools={tools} refreshKey={refreshKey} />}
-        {view === "chat" && <ChatPage token={token} identity={identity} />}
+        {/* ChatPage 常驻挂载(切走仅隐藏):流式回答不因切 tab 中断 */}
+        <div className={view === "chat" ? "chatpage-main" : "chatpage-main view-hidden"}>
+          <ChatPage token={token} identity={identity} />
+        </div>
         {view === "config" && (
           <ConfigPage token={token} matrix={matrix ?? ROLE_TOOLS} onMatrixChange={setMatrix} />
         )}

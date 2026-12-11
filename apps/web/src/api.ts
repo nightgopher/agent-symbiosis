@@ -171,3 +171,8 @@ export async function apiChatStream(
   });
   await consumeSse(res, onEvent);
 }
+
+/** 断线自愈:取当前用户最近一次助手回答(会话仍在服务端跑时轮询补齐) */
+export function apiChatLast(token: string): Promise<{ text: string; busy: boolean }> {
+  return json(fetch("/api/chat/last", { headers: authHeaders(token) }));
+}

@@ -310,6 +310,18 @@ app.put("/api/config/tools", async (c) => {
   return c.json({ ok: true, matrix: toolConfig.matrix() });
 });
 
+
+/** 断线自愈:取该用户最近一次助手回答(会话在服务端继续跑完,前端回来轮询补齐) */
+app.get("/api/chat/last", (c) => {
+  const identity = auth(c);
+  if (!identity) return c.json({ error: "未登录" }, 401);
+  const holder = holders.get(identity.user);
+  return c.json({
+    text: holder?.session.getLastAssistantText() ?? "",
+    busy: holder?.busy ?? false,
+  });
+});
+
 // ---------- 会话重置 / 审计 / 健康 ----------
 
 app.post("/api/reset", async (c) => {
