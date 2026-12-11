@@ -10,11 +10,52 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { ROLE_LABELS, TOOL_LABELS, type ChatEvent, type Identity, type ToolId } from "@shared/index";
+import type { EChartsOption } from "echarts";
+import { ROLE_LABELS, TOOL_LABELS, type ChartSpec, type ChatEvent, type Identity, type ToolId } from "@shared/index";
 import { apiChatStream, apiReset } from "../api.ts";
+import { Chart } from "./Chart.tsx";
 
 type ToolRow = { tool: ToolId | string; label: string; state: "running" | "ok" | "fail"; summary?: string; durationMs?: number };
-type Msg = { role: "user" | "assistant"; text: string; tools: ToolRow[]; streaming?: boolean; error?: string };
+type Msg = { role: "user" | "assistant"; text: string; tools: ToolRow[]; charts: ChartSpec[]; streaming?: boolean; error?: string };
+
+/** ChartSpec → ECharts 配置(趋势/对比/占比三种) */
+function chartOption(c: ChartSpec): EChartsOption {
+  const unit = c.unit ?? "";
+  if (c.chart_type === "pie") {
+    return {
+      tooltip: { trigger: "item" },
+      legend: { bottom: 0, textStyle: { color: "#5a5d63" } },
+      series: [
+        {
+          type: "pie",
+          radius: ["38%", "66%"],
+          data: c.x_labels.map((name, i) => ({ name, value: c.series[0]?.data[i] ?? 0 })),
+          label: { formatter: "{b}: {d}%", color: "#5a5d63" },
+        },
+      ],
+    };
+  }
+  return {
+    grid: { left: 8, right: 16, top: 32, bottom: 0, containLabel: true },
+    tooltip: { trigger: "axis", backgroundColor: "#ffffff", borderColor: "#e2e2e2", textStyle: { color: "#262626", fontSize: 12 } },
+    legend: { top: 0, right: 0, itemWidth: 14, textStyle: { color: "#5a5d63" } },
+    xAxis: { type: "category", data: c.x_labels, axisLine: { lineStyle: { color: "#e1e2e5" } }, axisLabel: { color: "#5a5d63" } },
+    yAxis: {
+      type: "value",
+      axisLabel: { color: "#5a5d63", formatter: unit ? `{value} ${unit}` : "{value}" },
+      splitLine: { lineStyle: { color: "#eeeff1" } },
+    },
+    series: c.series.map((s, i) => ({
+      name: s.name,
+      type: c.chart_type === "line" ? "line" : "bar",
+      data: s.data,
+      smooth: c.chart_type === "line",
+      itemStyle: { color: i === 0 ? "#1d4ed8" : i === 1 ? "#b9c0cc" : i === 2 ? "#92400e" : "#6f7278" },
+      ...(c.chart_type === "line" && i === 0 ? { areaStyle: { color: "rgba(29,78,216,0.08)" } } : {}),
+      ...(c.chart_type === "bar" ? { barMaxWidth: 24 } : {}),
+    })),
+  };
+}
 
 const SUGGESTIONS: Record<string, string[]> = {
   bp: ["这个月差多少,为什么?", "华东和华北哪个风险更大?", "宏观对兑现率有什么影响?", "把华南直播专场记到台账"],
@@ -29,7 +70,7 @@ export function ChatPage({ token, identity }: { token: string; identity: Identit
     try {
       const raw = sessionStorage.getItem(storeKey);
       const arr = raw ? (JSON.parse(raw) as Msg[]) : [];
-      return Array.isArray(arr) ? arr.slice(-60).map((m) => ({ ...m, streaming: false })) : [];
+      return Array.isArray(arr) ? arr.slice(-60).map((m) => ({ ...m, charts: m.charts ?? [], streaming: false })) : [];
     } catch {
       return [];
     }
@@ -75,7 +116,7 @@ export function ChatPage({ token, identity }: { token: string; identity: Identit
     if (!message || streaming) return;
     setInput("");
     setStreaming(true);
-    setMsgs((m) => [...m, { role: "user", text: message, tools: [] }, { role: "assistant", text: "", tools: [], streaming: true }]);
+    setMsgs((m) => [...m, { role: "user", text: message, tools: [], charts: [] }, { role: "assistant", text: "", tools: [], charts: [], streaming: true }]);
     try {
       await apiChatStream(token, message, (e: ChatEvent) => {
         setMsgs((m) => {
@@ -92,6 +133,8 @@ export function ChatPage({ token, identity }: { token: string; identity: Identit
             const tools = [...cur.tools];
             if (idx >= 0) tools[idx] = { ...tools[idx]!, state: e.ok ? "ok" : "fail", summary: e.summary, durationMs: e.durationMs };
             next[ai] = { ...cur, tools };
+          } else if (e.type === "chart") {
+            next[ai] = { ...cur, charts: [...cur.charts, e.chart] };
           } else if (e.type === "done") {
             next[ai] = { ...cur, text: e.text, streaming: false };
           } else if (e.type === "error") {
@@ -174,6 +217,16 @@ export function ChatPage({ token, identity }: { token: string; identity: Identit
                       <b>{t.label}</b>
                       {t.durationMs != null && <span className="mono dim">{t.durationMs}ms</span>}
                       {t.summary && <span className="chat-tool-summary">{t.summary}</span>}
+                    </div>
+                  ))}
+                </div>
+              )}
+              {m.charts.length > 0 && (
+                <div className="chat-charts">
+                  {m.charts.map((c, k) => (
+                    <div key={k} className="chat-chart">
+                      <div className="chat-chart-title">{c.title}</div>
+                      <Chart option={chartOption(c)} height={260} />
                     </div>
                   ))}
                 </div>

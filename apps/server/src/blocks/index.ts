@@ -11,7 +11,8 @@ import { macroBlock } from "./macro.ts";
 import { monthlySales } from "./monthly-sales.ts";
 import { plgp } from "./plgp.ts";
 import { ledgerRead, ledgerWrite } from "./ledger.ts";
-import { blockTool, type BlockDeps } from "./wrapper.ts";
+import { makeChart } from "./chart-tool.ts";
+import { type BlockDeps } from "./wrapper.ts";
 
 const BUILDERS = {
   daily_sales: dailySales,
@@ -20,6 +21,7 @@ const BUILDERS = {
   macro: macroBlock,
   ledger_read: ledgerRead,
   ledger_write: ledgerWrite,
+  make_chart: makeChart,
 } as const satisfies Record<ToolId, (deps: BlockDeps) => ToolDefinition>;
 
 export function buildBlockTools(

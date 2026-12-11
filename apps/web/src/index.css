@@ -426,3 +426,8 @@ a { color: var(--color-brand); }
 
 /* 配置页 */
 .config-actions { display: flex; gap: 12px; align-items: center; }
+
+/* 智能体生成的图表(对话内嵌) */
+.chat-charts { display: flex; flex-direction: column; gap: 12px; margin: 10px 0; }
+.chat-chart { background: var(--color-bg-white); border: 1px solid var(--color-border); border-radius: 10px; padding: 10px 12px; }
+.chat-chart-title { font-size: 12.5px; font-weight: 650; color: var(--color-text-medium); margin-bottom: 4px; }

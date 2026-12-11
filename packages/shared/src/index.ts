@@ -24,7 +24,7 @@ export type Identity = {
   dept?: string;
 };
 
-export const DEPTS = ["华东", "华南", "华北"] as const;
+export const DEPTS = ["华东", "华南", "华北", "西南", "东北"] as const;
 
 // ---------- 能力块契约 v0 ----------
 
@@ -35,7 +35,8 @@ export type ToolId =
   | "plgp"
   | "macro"
   | "ledger_read"
-  | "ledger_write";
+  | "ledger_write"
+  | "make_chart";
 
 /** 契约要求的三类可区分错误 */
 export type BlockErrorCode = "PERMISSION_DENIED" | "DATA_MISSING" | "UPSTREAM_DOWN";
@@ -58,9 +59,9 @@ export type BlockResult<T = unknown> =
 /** 部门长默认看不到 PL/GP 与宏观块——工具不可见,LLM 根本不会调用它。
  *  这是默认值;运行时矩阵以服务端 /api/config/tools 为准(可在「配置」页调整)。 */
 export const DEFAULT_ROLE_TOOLS: Record<Role, ToolId[]> = {
-  bp: ["daily_sales", "monthly_sales", "plgp", "macro", "ledger_read", "ledger_write"],
-  manager: ["daily_sales", "monthly_sales", "ledger_read"],
-  gm: ["daily_sales", "monthly_sales", "plgp", "macro", "ledger_read", "ledger_write"],
+  bp: ["daily_sales", "monthly_sales", "plgp", "macro", "ledger_read", "ledger_write", "make_chart"],
+  manager: ["daily_sales", "monthly_sales", "ledger_read", "make_chart"],
+  gm: ["daily_sales", "monthly_sales", "plgp", "macro", "ledger_read", "ledger_write", "make_chart"],
 };
 /** 兼容别名(前端初始值;运行时配置经 GET /api/config/tools 下发) */
 export const ROLE_TOOLS = DEFAULT_ROLE_TOOLS;
@@ -76,6 +77,16 @@ export const TOOL_LABELS: Record<ToolId, string> = {
   macro: "宏观·外部",
   ledger_read: "对策台账·读",
   ledger_write: "对策台账·写",
+  make_chart: "生成图表",
+};
+
+/** 智能体生成的图表规格(前端按此渲染 ECharts) */
+export type ChartSpec = {
+  title: string;
+  unit?: string;
+  chart_type: "line" | "bar" | "pie";
+  x_labels: string[];
+  series: { name: string; data: number[] }[];
 };
 
 // ---------- API DTO ----------
@@ -94,6 +105,7 @@ export type ChatEvent =
   | { type: "delta"; text: string }
   | { type: "tool_start"; tool: ToolId; label: string; args: Record<string, unknown> }
   | { type: "tool_end"; tool: ToolId; label: string; ok: boolean; durationMs: number; summary?: string }
+  | { type: "chart"; chart: ChartSpec }
   | { type: "done"; text: string }
   | { type: "error"; message: string };
 

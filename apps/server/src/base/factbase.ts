@@ -9,7 +9,7 @@
 import { DEPTS } from "@agent-symbiosis/shared";
 
 export const DEPT_LIST = [...DEPTS];
-export const CATEGORIES = ["空调", "冰箱", "洗衣机", "小家电"] as const;
+export const CATEGORIES = ["空调", "冰箱", "洗衣机", "小家电", "厨电", "环境电器"] as const;
 
 /** 统一口径:跨块引用同一个字符串,保证"差多少"和"为什么"同源 */
 export const BASIS = {
@@ -50,26 +50,38 @@ type DayRow = { date: string; dept: string; category: string; revenue: number; t
 const DAY_ROWS: DayRow[] = (() => {
   const rows: DayRow[] = [];
   const today = new Date();
-  const deptBase: Record<string, number> = { 华东: 1.25, 华南: 1.0, 华北: 0.8 };
-  for (let i = 34; i >= 0; i--) {
+  // 部门体量与季节形状:空调入冬走弱、小家电双11爆发、环境电器冬季上扬
+  const deptBase: Record<string, number> = { 华东: 1.35, 华南: 1.05, 华北: 0.85, 西南: 0.6, 东北: 0.55 };
+  const catShape: Record<string, (dayOfYearDate: Date) => number> = {
+    空调: (d) => 0.55 + 0.5 * Math.max(0, Math.sin(((d.getMonth() + 1) / 12) * Math.PI)), // 夏强冬弱
+    冰箱: () => 1,
+    洗衣机: () => 1,
+    小家电: (d) => 1 + (d.getMonth() === 10 && d.getDate() >= 9 && d.getDate() <= 13 ? 0.9 : 0), // 双11 爆发
+    厨电: () => 0.8,
+    环境电器: (d) => 0.7 + (d.getMonth() === 11 || d.getMonth() === 0 ? 0.7 : 0), // 冬季取暖上扬
+  };
+  // 促销/异常日:双11 前后、月末冲量、个别缺货低谷(种子固定,可复现)
+  const isPromo = (d: Date) =>
+    (d.getMonth() === 10 && d.getDate() >= 9 && d.getDate() <= 13) ||
+    (d.getMonth() === 11 && d.getDate() >= 5 && d.getDate() <= 12) ||
+    (d.getDate() >= 28); // 月末冲量
+  const stockouts = new Set([11, 47, 78]); // 第 N 天缺货(相对起点)
+
+  for (let i = 89; i >= 0; i--) {
     const d = new Date(today);
     d.setDate(today.getDate() - i);
+    const dayIdx = 89 - i;
     const weekend = d.getDay() === 0 || d.getDay() === 6;
+    const promo = isPromo(d) ? 1.55 : 1;
     for (const dept of DEPT_LIST) {
       for (const cat of CATEGORIES) {
-        const base = 60_000 * deptBase[dept]! * (CATEGORIES.indexOf(cat) === 0 ? 1.6 : 1);
-        const wave = 1 + (rand() - 0.5) * 0.35;
-        const revenue = round(base * wave * (weekend ? 1.3 : 1));
-        // 目标 = 均值节奏 ×(略偏乐观),个别日期会"欠账"制造教学情景
-        const target = round(base * (weekend ? 1.35 : 1) * (0.98 + rand() * 0.06));
-        rows.push({
-          date: fmtDate(d),
-          dept,
-          category: cat,
-          revenue,
-          target,
-          orders: round(revenue / (900 + rand() * 500)),
-        });
+        const base = 45_000 * (deptBase[dept] ?? 1) * (catShape[cat]?.(d) ?? 1);
+        const wave = 1 + (rand() - 0.5) * 0.4;
+        const stockout = stockouts.has(dayIdx) && rand() > 0.75 ? 0.25 : 1;
+        const revenue = Math.round(base * wave * (weekend ? 1.28 : 1) * promo * stockout);
+        // 目标:月初定盘,略乐观;促销日目标同步抬高
+        const target = Math.round(base * (weekend ? 1.3 : 1) * (isPromo(d) ? 1.4 : 1) * (0.96 + rand() * 0.08));
+        rows.push({ date: fmtDate(d), dept, category: cat, revenue, target, orders: Math.round(revenue / (750 + rand() * 450)) });
       }
     }
   }
@@ -109,7 +121,7 @@ export function monthTotals(dept?: string): MonthTotal[] {
 
 // ---------- PL / GP ----------
 
-const GP_TP: Record<string, number> = { 华东: 0.27, 华南: 0.24, 华北: 0.21 }; // TP 口径毛利率(种子固定)
+const GP_TP: Record<string, number> = { 华东: 0.27, 华南: 0.24, 华北: 0.21, 西南: 0.19, 东北: 0.18 }; // TP 口径毛利率(种子固定)
 
 /** 确定性抖动:同一 (month, dept) 永远同一数——面板和块工具必须读出同一个值 */
 function hashJitter(seed: string, mod: number, offset: number): number {
@@ -196,9 +208,13 @@ export type LedgerEntry = {
 };
 
 const LEDGER: LedgerEntry[] = [
-  { id: "C-001", dept: "华东", owner: "王强", commitment: "空调缺口 380 万,补 2 场渠道团购", due: "2026-12-20", status: "open", createdAt: "2026-12-05" },
-  { id: "C-002", dept: "华南", owner: "李敏", commitment: "小家电动销弱,上直播专场拉转化", due: "2026-12-15", status: "open", createdAt: "2026-12-06" },
-  { id: "C-003", dept: "华北", owner: "赵磊", commitment: "完成 Q4 进度补齐方案并报参谋部", due: "2026-12-10", status: "done", createdAt: "2026-12-02" },
+  { id: "C-001", dept: "华东", owner: "王志远", commitment: "空调品类缺口 380 万,补 2 场渠道团购 + 1 场门店爆破", due: "2026-12-20", status: "open", createdAt: "2026-12-05" },
+  { id: "C-002", dept: "华南", owner: "李雯", commitment: "小家电动销转化率低于 3%,上 4 场直播专场拉转化", due: "2026-12-15", status: "open", createdAt: "2026-12-06" },
+  { id: "C-003", dept: "华北", owner: "赵铁柱", commitment: "西南区冷柜串货压价,出具跨区冲货处理方案", due: "2026-12-10", status: "done", createdAt: "2026-12-02" },
+  { id: "C-004", dept: "西南", owner: "陈斌", commitment: "环境电器新品铺市率不足 40%,12 月中旬前完成 60 家门店铺货", due: "2026-12-18", status: "open", createdAt: "2026-12-08" },
+  { id: "C-005", dept: "东北", owner: "孙雪", commitment: "取暖季窗口期备货不足,追单 800 台并协调移仓", due: "2026-12-12", status: "open", createdAt: "2026-12-04" },
+  { id: "C-006", dept: "华东", owner: "周凯", commitment: "双11 大促遗留客诉 27 单,全部闭环回访", due: "2026-12-08", status: "done", createdAt: "2026-11-28" },
+  { id: "C-007", dept: "华南", owner: "李雯", commitment: "厨电套餐绑定率提升至 25%,出套餐设计 v2", due: "2026-12-22", status: "open", createdAt: "2026-12-09" },
 ];
 
 let ledgerSeq = LEDGER.length;
