@@ -354,6 +354,6 @@ if (!model) {
   console.log(`[model] 使用 ${model.provider}/${model.id}(thinking=${env.thinkingLevel})`);
 }
 
-serve({ fetch: app.fetch, port: env.port }, (info) => {
+serve({ fetch: app.fetch, port: env.port, hostname: env.host }, (info) => {
   console.log(`[agent-symbiosis] 中央智能体服务已启动:http://localhost:${info.port}`);
 });

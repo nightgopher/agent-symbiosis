@@ -3,6 +3,10 @@
 > 线上地址:**https://symbiosis.hwj123hwj.asia**(2026-12-11 上线)
 > 本文档是部署与运维的唯一权威参考;改配置先改这里。
 
+> ⚠️ **安全纪律(2026-12-11 起)**:源站 IP / 部署账号等基础设施标识**一律不进仓库**——
+> 文档中用占位符;真实值存 GitHub Secrets(`DEPLOY_HOST`/`DEPLOY_USER`)与家族密钥库。
+> 源站经 CF 橙云代理隐藏;服务只绑 127.0.0.1。
+
 ## 1. 线上形态
 
 ```
@@ -16,8 +20,8 @@ CI/CD:push main ─▶ GitHub Actions(typecheck → 构建 → rsync → 重启 
 
 | 项 | 值 |
 | --- | --- |
-| 服务器 | <SERVER_IP>(ai-video-studio,火山引擎 HK,Ubuntu 22.04) |
-| 域名 | symbiosis.hwj123hwj.asia → A <SERVER_IP>(Cloudflare,**灰云**;CF 代理不支持非标端口语义,且我们要 TLS 自管) |
+| 服务器 | 火山引擎 HK,Ubuntu 22.04(主机地址属部署凭据:GitHub Secrets `DEPLOY_HOST`/`DEPLOY_USER`,不进仓库) |
+| 域名 | symbiosis.hwj123hwj.asia → A 源站IP(**CF 橙云代理**,隐藏源站;TLS 自管,Zone SSL=Full) |
 | 部署目录 | `/opt/agent-symbiosis` |
 | Node | `/opt/node22`(v22.21.1 旁挂;系统 node 20 未动,勿卸) |
 | systemd | `agent-symbiosis.service`(unit 文件: `deploy/agent-symbiosis.service`) |
@@ -69,7 +73,7 @@ ln -sf /etc/nginx/sites-available/symbiosis /etc/nginx/sites-enabled/
   --non-interactive --agree-tos --email <YOUR_EMAIL>
 
 # ⑤ Cloudflare DNS(需 cloudflare-api-token)
-# POST /zones/<zone_id>/dns_records {"type":"A","name":"symbiosis","content":"<SERVER_IP>","proxied":false}
+# POST /zones/<zone_id>/dns_records {"type":"A","name":"symbiosis","content":"<源站IP>","proxied":true}
 
 # ⑥ GitHub Secrets
 gh secret set DEPLOY_SSH_KEY < ~/.ssh/ai-video-studio-key2.pem
