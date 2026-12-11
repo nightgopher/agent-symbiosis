@@ -8,6 +8,7 @@ import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent
 import { Type, type TObject } from "@sinclair/typebox";
 import type { BlockResult, ChatEvent, Identity, ToolId } from "@agent-symbiosis/shared";
 import type { AuditLog } from "../audit.ts";
+import { toolConfig } from "../config.ts";
 
 export type BlockDeps = {
   identity: Identity;
@@ -39,7 +40,10 @@ export function blockTool(def: BlockDef, deps: BlockDeps): ToolDefinition {
       deps.emit({ type: "tool_start", tool: def.id, label: def.label, args });
       let result: BlockResult;
       try {
-        result = await def.run(args, deps);
+        // 配置可能在回答过程中变更,每次执行都检查当前角色的工具权限。
+        result = toolConfig.matrix()[deps.identity.role].includes(def.id)
+          ? await def.run(args, deps)
+          : { ok: false, error: { code: "PERMISSION_DENIED", message: "当前角色已无权使用此工具" } };
       } catch (err) {
         result = { ok: false, error: { code: "UPSTREAM_DOWN", message: String(err) } };
       }

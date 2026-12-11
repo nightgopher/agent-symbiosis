@@ -15,7 +15,7 @@
                                 └─ pi SDK 会话 → bigmodel/glm-5.3-flash(智谱)
 能力块工具 ─▶ 共用底座(内存 mock;生产换数仓)
 
-CI/CD:push main ─▶ GitHub Actions(typecheck → 构建 → rsync → 重启 → 健康检查)
+CI/CD:push main ─▶ GitHub Actions(typecheck → 测试 → 构建 → rsync → 重启 → 健康检查)
 ```
 
 | 项 | 值 |
@@ -34,22 +34,21 @@ CI/CD:push main ─▶ GitHub Actions(typecheck → 构建 → rsync → 重启 
 | 密钥 | 存放点 | 用途 | 轮换方式 |
 | --- | --- | --- | --- |
 | `DEPLOY_SSH_KEY` | GitHub Secrets | CI rsync/ssh 部署 | 服务器 pem 轮换时同步 `gh secret set` |
-| `BIGMODEL_API_KEY` | GitHub Secrets | 部署时写服务器模型配置 | `secret get glm-api-key \| gh secret set BIGMODEL_API_KEY -R nightgopher/agent-symbiosis` 后重跑 workflow |
+| 模型 API key | 家族密钥库 | 在服务启动时注入进程环境 | 先更新密钥库,再按已验证的服务启动方案重启 |
 | `cloudflare-api-token` | 家族密钥库 | CF DNS 记录管理(DNS: Edit,仅 hwj123hwj.asia) | CF dashboard Roll 后 `secret set cloudflare-api-token` |
 
-纪律:**密钥永不进仓库、永不进聊天记录**;流转一律管道(`secret get x | gh secret set y`)。服务器上的模型配置 `/root/.pi/agent/models.json` 由部署流水线生成,600 权限 root-only。
+纪律:密钥不写入仓库、聊天记录或持久配置文件。模型定义可使用 Pi 对环境变量的引用,密钥应由服务启动时从密钥管理器注入;流水线不再生成包含密钥的模型配置。现有服务器以前由流水线生成过含密钥的配置,必须在验证替代的启动注入方案后再迁移该文件;不要直接删除导致服务失效。新服务器需要先配置无明文密钥的模型定义和凭据注入,再启动服务。
 
 ## 3. CI/CD 流水线
 
 `.github/workflows/deploy.yml`,push main 或手动 `gh workflow run deploy.yml` 触发:
 
-1. pnpm install → `pnpm -r typecheck` → 前端 vite build
+1. pnpm install → `pnpm -r typecheck` → `pnpm test` → 前端 vite build
 2. rsync 源码(排除 node_modules/.git/logs/dist)→ rsync web/dist
-3. 若 `BIGMODEL_API_KEY` 存在:生成并写入服务器 `/root/.pi/agent/models.json`(chmod 600)
-4. 服务器 `pnpm install --frozen-lockfile` → `systemctl restart agent-symbiosis`
-5. 健康检查 `curl -sf http://127.0.0.1:8000/api/health`,失败即 job 失败
+3. 服务器 `pnpm install --frozen-lockfile` → `systemctl restart agent-symbiosis`
+4. 健康检查 `curl -sf http://127.0.0.1:8000/api/health`,失败即 job 失败
 
-已知坑:GitHub Actions 的 **`steps.if` 不支持 `secrets` 上下文**,判断须先落 output(工作流里"检查模型 key"一步就是为此)。
+流水线不会配置模型凭据。新的服务器须先单独配置并验证模型与启动时凭据注入。
 
 ## 4. 一次性初始化(从零重建服务器)
 
@@ -77,7 +76,7 @@ ln -sf /etc/nginx/sites-available/symbiosis /etc/nginx/sites-enabled/
 
 # ⑥ GitHub Secrets
 gh secret set DEPLOY_SSH_KEY < ~/.ssh/ai-video-studio-key2.pem
-secret get glm-api-key | gh secret set BIGMODEL_API_KEY -R nightgopher/agent-symbiosis
+# 模型凭据由服务启动流程从密钥管理器注入,不写入服务器配置文件。
 ```
 
 ## 5. 日常运维
@@ -105,6 +104,6 @@ cd /opt/agent-symbiosis && pnpm install --frozen-lockfile && systemctl restart a
 ## 7. 安全边界(当前状态,演示级)
 
 - 认证是 demo 级:选角色即登录(HMAC token),**无真密码**;生产须换 SSO,identity 结构不变
-- 模型 API key 只存在于 GitHub Secrets 与服务器 root-only 文件;仓库、前端、日志中均无
-- `?demo-token=` 直登链接是演示特性:**仅用于教学演示场合**,链接泄漏=身份泄漏
+- 历史部署在服务器模型配置中留有明文密钥;流水线不再写入,但存量文件仍需在验证启动时注入后迁移
+- 前端不再接受 `?demo-token=` 直登;不要在链接中分享令牌。新版浏览器令牌要求本浏览器密钥,旧客户端临时令牌仍是普通 bearer 凭据
 - 8000 端口已只绑 127.0.0.1 经 nginx 反代;防火墙仅开放 22/80/443/8000(8000 可考虑关掉,保留 443 即可)

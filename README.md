@@ -28,17 +28,17 @@ graph TD
 
 1. **块与块不直接通信,全部经中央汇总** —— 这样"差多少"和"为什么"才能对得上同一份数。
 2. **块可增删,中央不改** —— 新增一个能力块 = 注册一个新工具,中央的调度逻辑不动。
-3. **模型只做调度,不做安全边界** —— 身份在入口层认证,权限在工具层强制校验,LLM 全程碰不到"我是谁"这个字段。
+3. **模型不做安全边界** —— 服务端按当前身份和工具配置校验调用。当前登录仅供教学演示,生产环境需要接入可信身份认证。
 
 ## 设计原则
 
 | # | 原则 | 一句话说明 |
 | --- | --- | --- |
-| 1 | 唯一对话入口 | 人不挑系统,只说话;入口层完成登录认证 |
-| 2 | 身份不经过模型 | 登录后身份由服务端注入会话,模型无法伪造"我是总经理" |
-| 3 | 鉴权在工具层 | 工具从服务端可信上下文取身份,决定能不能调、能看哪些数;每次调用留审计 |
-| 4 | 数与观点分离 | 数字一律用工具查事实库,不许模型凭记忆编;"赶得上吗"这类判断才交给模型推理 |
-| 5 | 记忆外置 | 承诺、结论、跟进落在台账存储里,不依赖会话历史——换人会话,承诺还在 |
+| 1 | 唯一对话入口 | 人不挑系统,只说话;实际部署应由入口层认证身份 |
+| 2 | 身份由服务端传递 | 工具从会话身份取角色和部门;演示版的身份由登录者自行选择 |
+| 3 | 鉴权在工具层 | 工具按角色配置和部门范围校验,调用留审计;真实身份须由企业认证系统提供 |
+| 4 | 数与观点分离 | 提示模型从工具查数字,将判断交给模型推理;模型输出仍需核对 |
+| 5 | 记忆外置 | 承诺和跟进应独立于会话保存在台账中;当前演示台账在内存中,服务重启会重置 |
 | 6 | 能力块可插拔 | 块对外是统一契约(结构化工具 + schema),内部爱是什么系统都行 |
 
 ## 教学案例:经营分析
@@ -57,12 +57,12 @@ graph TD
 
 | 架构角色 | pi 对应实现 |
 | --- | --- |
-| 中央智能体 | 服务端为每个用户 `createAgentSession()`,挂调度员系统提示词 |
-| 角色差异化 | per-session `customTools` / `setActiveTools()`,不同角色激活不同工具集 |
-| 能力块 | 每块一个 `pi.registerTool()` 或 MCP server,块即工具 |
-| 底座 | context files + 查询工具化(模型必须用工具查数) |
-| 对策台账 | 外部持久存储 + 带权限的读写工具,配合 session 持久化 |
-| 审计 | `tool_execution_start/end` 事件钩子记录 who/when/what |
+| 中央智能体 | 每段对话使用 `createAgentSession()` 和独立的 `SessionManager` |
+| 角色差异化 | 按角色配置每个会话的 `customTools` 和可用技能 |
+| 能力块 | 用 Pi 自定义工具封装业务模块,并在执行时校验权限 |
+| Skill | 加载 `skills/*/SKILL.md`,由 Pi 按任务选择;受限 `read` 工具只读取启用的技能目录 |
+| 会话与记忆 | JSONL 保存对话;自动压缩为模型整理上下文;承诺另由台账工具管理 |
+| 审计 | 工具包装器记录调用者、参数、结果和耗时 |
 
 详见 [docs/architecture.md](docs/architecture.md)。
 
@@ -73,7 +73,8 @@ agent-symbiosis/
 ├── apps/
 │   ├── server/            # 中央智能体服务(Node + pi SDK + Hono)
 │   │   └── src/
-│   │       ├── agent/session.ts    # 每用户一个 pi 会话(noTools:builtin,只有块工具)
+│   │       ├── agent/              # Pi 会话、JSONL 存储、受限技能读取
+│   │       ├── skills.ts           # 技能发现和角色配置
 │   │       ├── blocks/             # 能力块 = pi 自定义工具(鉴权→审计→SSE 统一包装)
 │   │       ├── base/factbase.ts    # 共用底座 mock(种子数据,跨块同数)
 │   │       ├── auth.ts             # demo 认证(HMAC token;生产换 SSO,identity 结构不变)
@@ -83,6 +84,7 @@ agent-symbiosis/
 │       └── src/App.tsx    # 登录(选角色)→ 对话(块调用卡片实时可见)
 ├── packages/
 │   └── shared/            # 角色、块契约 v0、错误语义、API DTO(前后端单一真相源)
+├── skills/                # Agent Skills 示例方法论包
 └── docs/architecture.md   # 方法论主体文档
 ```
 
@@ -92,12 +94,17 @@ agent-symbiosis/
 pnpm install
 pnpm dev:server     # http://localhost:8800(需已配置模型凭据,如 ANTHROPIC_API_KEY 或 pi login)
 pnpm dev:web        # http://localhost:5800(开发模式,代理 /api)
+pnpm test           # 离线验证会话、技能与自动压缩
 ```
 
 生产模式:`pnpm --filter @agent-symbiosis/web build` 后直接起 server,同一端口托管前端静态产物。
 
 **演示要点**:分别以参谋 / 部门长(华东)/ 总经理 登录,问同一句"这个月差多少,为什么"——
 看到的能力块数量不同、部门长越权查别的部门会被 `PERMISSION_DENIED` 拦截,而数字对得上同一份底座。
+
+在「配置」页可分别调整角色的工具与 Skill。问一问支持新建、切换和续接会话,服务器重启后可恢复对话文字。演示版用浏览器密钥隔离聊天记录,更换浏览器或清除浏览器数据后无法找回原历史;这不能替代真实身份认证。图表与工具轨迹暂存于当前浏览器标签页,不会随服务端历史恢复。长对话会由 Pi 自动压缩模型上下文,原始文字仍保留;摘要不保证保留所有细节。
+
+演示数据为模拟数据,登录时可自行选择用户和角色。生产环境应接入可信身份认证、持久化存储和备份。
 
 ## Roadmap
 
@@ -112,10 +119,10 @@ pnpm dev:web        # http://localhost:5800(开发模式,代理 /api)
 
 - **线上地址**:https://symbiosis.hwj123hwj.asia(HTTPS,Let's Encrypt 自动续期)
 - **运维手册**:[deploy/DEPLOY.md](deploy/DEPLOY.md)(完整链路、一次性初始化、密钥清单、日常运维、填坑实录——部署相关先看这里)
-- **CI/CD**:push `main` → GitHub Actions(typecheck → 构建 → rsync → systemd 重启 → 健康检查)
+- **CI/CD**:push `main` → GitHub Actions(typecheck → 会话与技能测试 → 构建 → rsync → systemd 重启 → 健康检查)
 - **服务器**:<SERVER_IP>(ai-video-studio,HK),systemd 服务 `agent-symbiosis`,Node 22 旁挂 `/opt/node22`
 - **nginx**:见 [deploy/nginx-symbiosis.conf](deploy/nginx-symbiosis.conf)(TLS 终结 → 反代 127.0.0.1:8000,SSE 直通)
-- **密钥**:模型 key 走 GitHub Secrets(`BIGMODEL_API_KEY`)→ 部署时写服务器,不进仓库
+- **密钥**:模型凭据应由服务启动时从密钥管理器注入;部署流水线不写入模型密钥文件
 
 ## License
 

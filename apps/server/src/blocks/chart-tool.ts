@@ -1,7 +1,6 @@
 /**
- * 技能工具:生成图表(make_chart)
- * 智能体先用数据块查数,再调用本工具把数据画成图,前端在对话流里内嵌渲染。
- * 纪律:图表数据点必须来自已查到的工具结果,禁止编造。
+ * 图表工具(make_chart):将模型提供的数据展示为图表。
+ * 提示模型先查询数据块;来源真实性仍需结合工具结果核对。
  */
 
 import { Type } from "@sinclair/typebox";
@@ -50,7 +49,7 @@ export function makeChart(deps: BlockDeps): ToolDefinition {
             summary: `图表《${chart.title}》已生成并展示给用户,可直接引用图中数字继续分析`,
             chart,
           },
-          meta: { block: "生成图表", basis: "数据来自已调用的能力块" },
+          meta: { block: "生成图表", basis: "按模型提供的数据绘图,请结合能力块结果核对" },
         };
       },
     },

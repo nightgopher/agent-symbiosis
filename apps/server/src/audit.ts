@@ -8,7 +8,9 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AuditRecord, Identity } from "@agent-symbiosis/shared";
 
-const LOG_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "../logs");
+const LOG_DIR = process.env.APP_DATA_DIR
+  ? resolve(process.env.APP_DATA_DIR)
+  : resolve(dirname(fileURLToPath(import.meta.url)), "../logs");
 const LOG_FILE = resolve(LOG_DIR, "audit.jsonl");
 
 export class AuditLog {

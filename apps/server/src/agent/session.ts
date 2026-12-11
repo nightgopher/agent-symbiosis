@@ -1,27 +1,22 @@
-/**
- * 中央智能体:每个用户一个 pi 会话。
- *
- * 架构落点:
- * - noTools: "builtin" —— 关闭 read/bash 等内置工具,LLM 只能调能力块(数与观点分离)
- * - customTools —— 按角色矩阵组装的块工具,闭包捕获 identity(身份不经过模型)
- * - systemPromptOverride —— 调度员人设 + 注入当前用户身份上下文
- * - SessionManager.inMemory() —— demo 不落会话文件;生产换 JSONL 持久化
- */
-
+/** 中央智能体:按身份和会话 ID 恢复 Pi 会话,并以角色配置构造工具与技能。 */
+import { realpathSync } from "node:fs";
+import { resolve } from "node:path";
 import {
   createAgentSession,
   DefaultResourceLoader,
-  defineTool,
   getAgentDir,
   ModelRuntime,
-  SessionManager,
+  SettingsManager,
+  type SessionManager,
   type AgentSession,
 } from "@earendil-works/pi-coding-agent";
 import { ROLE_LABELS, type ChatEvent, type Identity } from "@agent-symbiosis/shared";
 import type { AuditLog } from "../audit.ts";
 import { env } from "../env.ts";
 import { toolConfig } from "../config.ts";
+import { skillConfig } from "../skills.ts";
 import { buildBlockTools } from "../blocks/index.ts";
+import { createSkillReader } from "./skill-reader.ts";
 
 /** 从 createAgentSession 选项推导模型类型(pi 未从包根导出 Model) */
 type CreateSessionOpts = NonNullable<Parameters<typeof createAgentSession>[0]>;
@@ -92,20 +87,48 @@ function systemPrompt(identity: Identity): string {
 export type SessionHolder = {
   identity: Identity;
   session: AgentSession;
+  sessionManager: SessionManager;
   busy: boolean;
+  stale: boolean;
   subscribe: (fn: (e: ChatEvent) => void) => () => void;
   dispose: () => void;
 };
 
-export async function createCenterSession(identity: Identity, audit: AuditLog): Promise<SessionHolder> {
+export async function createCenterSession(identity: Identity, audit: AuditLog, sm: SessionManager): Promise<SessionHolder> {
   const listeners = new Set<(e: ChatEvent) => void>();
   const emit = (e: ChatEvent) => {
     for (const l of listeners) l(e);
   };
 
+  const enabledSkills = skillConfig.matrix()[identity.role]
+    .map((name) => ({ name, location: skillConfig.getLocation(name) }))
+    .filter((item): item is { name: string; location: NonNullable<typeof item.location> } => !!item.location);
+  const skillLocations = new Map(enabledSkills.map(({ name, location }) => [name, location]));
+  const settingsManager = SettingsManager.create(process.cwd(), getAgentDir());
+  settingsManager.applyOverrides({
+    compaction: { ...settingsManager.getSettings().compaction, enabled: true },
+  });
   const loader = new DefaultResourceLoader({
     cwd: process.cwd(),
     agentDir: getAgentDir(),
+    settingsManager,
+    noExtensions: true,
+    noSkills: true,
+    additionalSkillPaths: enabledSkills.map(({ location }) => location.baseDir),
+    skillsOverride: ({ skills, diagnostics }) => ({
+      skills: skills.filter((skill) => {
+        const location = skillLocations.get(skill.name);
+        if (!location || resolve(skill.filePath) !== location.filePath || resolve(skill.baseDir) !== location.baseDir) return false;
+        try {
+          return realpathSync(skill.filePath) === location.realFilePath && realpathSync(skill.baseDir) === location.realBaseDir;
+        } catch {
+          return false;
+        }
+      }),
+      diagnostics,
+    }),
+    noPromptTemplates: true,
+    noContextFiles: true,
     systemPromptOverride: () => systemPrompt(identity),
     // 不追加 ~/.pi 下的 APPEND_SYSTEM.md,提示词完全受控
     appendSystemPromptOverride: () => [],
@@ -118,25 +141,40 @@ export async function createCenterSession(identity: Identity, audit: AuditLog): 
     modelRuntime: await getModelRuntime(),
     // 只关内置工具(read/bash/edit/write),自定义块工具保持可用
     noTools: "builtin",
-    customTools: buildBlockTools(identity, audit, emit, toolConfig.matrix()[identity.role]),
+    customTools: [
+      ...buildBlockTools(identity, audit, emit, toolConfig.matrix()[identity.role]),
+      ...(loader.getSkills().skills.length
+        ? [createSkillReader(identity, loader.getSkills().skills, (name) => emit({ type: "notice", text: `已加载技能:${name}` }))]
+        : []),
+    ],
     resourceLoader: loader,
-    sessionManager: SessionManager.inMemory(),
+    settingsManager,
+    sessionManager: sm,
   });
-
-  void defineTool; // defineTool 已在块工具内部使用;此处保留 import 语义说明
 
   const unsubSession = session.subscribe((event) => {
     if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
       emit({ type: "delta", text: event.assistantMessageEvent.delta });
     }
-    if (event.type === "agent_start") holder.busy = true;
-    if (event.type === "agent_settled") holder.busy = false;
+    if (event.type === "compaction_start") {
+      emit({ type: "notice", text: "对话较长,正在整理上下文。" });
+    }
+    if (event.type === "compaction_end") {
+      const text = event.aborted
+        ? "上下文整理已中止,原始对话记录仍然保留。"
+        : event.result && !event.errorMessage
+          ? "较早的上下文已整理为摘要,原始对话记录仍可查看。"
+          : "上下文整理未完成,请留意本次回答可能受上下文长度影响。";
+      emit({ type: "notice", text });
+    }
   });
 
   const holder: SessionHolder = {
     identity,
     session,
+    sessionManager: sm,
     busy: false,
+    stale: false,
     subscribe(fn) {
       listeners.add(fn);
       return () => listeners.delete(fn);

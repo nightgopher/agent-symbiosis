@@ -16,7 +16,7 @@ export const ROLE_LABELS: Record<Role, string> = {
   gm: "总经理",
 };
 
-/** 登录身份。注意:identity 只在服务端流转,LLM 无法伪造它 */
+/** 演示身份是用户自选标签,角色权限仅用于演示,不能代替真实认证。 */
 export type Identity = {
   user: string;
   role: Role;
@@ -91,9 +91,10 @@ export type ChartSpec = {
 
 // ---------- API DTO ----------
 
-export type LoginRequest = { user: string; role: Role; dept?: string };
+/** browserKey 由浏览器生成并保存在本地;旧客户端缺省时每次登录获得独立空间。 */
+export type LoginRequest = { user: string; role: Role; dept?: string; browserKey?: string };
 export type LoginResponse = { token: string; identity: Identity };
-export type MeResponse = { identity: Identity; tools: ToolId[] };
+export type MeResponse = { identity: Identity; tools: ToolId[]; skills?: string[] };
 export type ErrorResponse = { error: string };
 
 /**
@@ -106,6 +107,7 @@ export type ChatEvent =
   | { type: "tool_start"; tool: ToolId; label: string; args: Record<string, unknown> }
   | { type: "tool_end"; tool: ToolId; label: string; ok: boolean; durationMs: number; summary?: string }
   | { type: "chart"; chart: ChartSpec }
+  | { type: "notice"; text: string }
   | { type: "done"; text: string }
   | { type: "error"; message: string };
 

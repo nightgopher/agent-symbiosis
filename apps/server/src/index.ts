@@ -15,12 +15,14 @@ import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono, type Context } from "hono";
 import { streamSSE } from "hono/streaming";
-import { ROLE_LABELS, ROLES, TOOL_LABELS, type ChatEvent, type Identity, type LoginRequest, type Role, type ToolId } from "@agent-symbiosis/shared";
-import { bearerIdentity, normalizeIdentity, signToken } from "./auth.ts";
+import { ROLE_LABELS, ROLES, TOOL_LABELS, type AuditRecord, type ChatEvent, type Identity, type LoginRequest, type Role, type ToolId } from "@agent-symbiosis/shared";
+import { bearerIdentity, normalizeIdentity, ownerForBrowserKey, signToken, type SessionIdentity } from "./auth.ts";
 import { AuditLog } from "./audit.ts";
 import { toolConfig } from "./config.ts";
+import { skillConfig } from "./skills.ts";
 import { env } from "./env.ts";
 import { createCenterSession, currentModel, getModelRuntime, pickModelAtBoot, type SessionHolder } from "./agent/session.ts";
+import { conversationHistory, identityKey, SessionStore } from "./agent/session-store.ts";
 import {
   MACRO_INDICATORS,
   dayTotals,
@@ -38,8 +40,62 @@ import {
   todayStr,
 } from "./base/factbase.ts";
 
-const audit = new AuditLog();
+type ScopedAuditRecord = AuditRecord & { owner?: string; dept?: string };
+
+// AuditLog 的文件保持追加式;旧记录原样保留,接口只返回当前浏览器和身份的新记录。
+class ScopedAuditLog extends AuditLog {
+  override record(identity: Identity, entry: Omit<AuditRecord, "ts" | "user" | "role">): void {
+    const scoped = identity as SessionIdentity;
+    identityKey(scoped); // 缺 owner 时拒绝写入无法隔离的记录。
+    const withScope = { ...entry, owner: scoped.owner, dept: scoped.dept };
+    super.record(identity, withScope);
+  }
+
+  forIdentity(identity: SessionIdentity): AuditRecord[] {
+    return (this.list(identity.user) as ScopedAuditRecord[])
+      .filter((record) => record.owner === identity.owner && record.role === identity.role && record.dept === identity.dept)
+      .map(({ owner: _owner, dept: _dept, ...record }) => record);
+  }
+}
+
+const audit = new ScopedAuditLog();
 const holders = new Map<string, SessionHolder>();
+const creating = new Map<string, Promise<SessionHolder>>();
+const stores = new Map<string, SessionStore>();
+const busySessions = new Set<string>();
+const roleRevision: Record<Role, number> = { bp: 0, manager: 0, gm: 0 };
+
+function storeFor(identity: SessionIdentity): SessionStore {
+  const key = identityKey(identity);
+  let store = stores.get(key);
+  if (!store) {
+    store = new SessionStore(identity);
+    stores.set(key, store);
+  }
+  return store;
+}
+
+function holderKey(identity: SessionIdentity, id: string): string {
+  return `${identityKey(identity)}:${id}`;
+}
+
+function identityBusy(identity: SessionIdentity): boolean {
+  const prefix = `${identityKey(identity)}:`;
+  return [...busySessions].some((key) => key.startsWith(prefix));
+}
+
+function invalidateRoles(roles: Role[]): void {
+  const changed = new Set(roles);
+  for (const role of changed) roleRevision[role] += 1;
+  for (const [key, holder] of holders) {
+    if (!changed.has(holder.identity.role)) continue;
+    if (holder.busy || busySessions.has(key)) holder.stale = true;
+    else {
+      holder.dispose();
+      holders.delete(key);
+    }
+  }
+}
 
 const app = new Hono();
 
@@ -48,17 +104,44 @@ function panelDept(identity: Identity): string | undefined {
   return identity.role === "manager" ? identity.dept : undefined;
 }
 
-function auth(c: Context): Identity | null {
-  return bearerIdentity(c.req.header("Authorization"), env.tokenSecret);
+function auth(c: Context): SessionIdentity | null {
+  return bearerIdentity(c.req.header("Authorization"), env.tokenSecret, c.req.header("X-Browser-Key"));
 }
 
-async function ensureHolder(identity: Identity): Promise<SessionHolder> {
-  const existing = holders.get(identity.user);
-  if (existing) return existing;
-  const holder = await createCenterSession(identity, audit);
-  holders.set(identity.user, holder);
-  console.log(`[session] 为 ${identity.user}(${ROLE_LABELS[identity.role]})创建中央会话,工具: ${toolConfig.matrix()[identity.role].join(", ")}`);
-  return holder;
+function publicIdentity(identity: Identity): Identity {
+  return identity.dept === undefined
+    ? { user: identity.user, role: identity.role }
+    : { user: identity.user, role: identity.role, dept: identity.dept };
+}
+
+async function ensureHolder(identity: SessionIdentity, id: string): Promise<SessionHolder> {
+  const key = holderKey(identity, id);
+  const existing = holders.get(key);
+  if (existing && !existing.stale) return existing;
+  if (existing) {
+    existing.dispose();
+    holders.delete(key);
+  }
+  const pending = creating.get(key);
+  if (pending) return pending;
+  const task = (async () => {
+    for (;;) {
+      const revision = roleRevision[identity.role];
+      const holder = await createCenterSession(identity, audit, storeFor(identity).manager(id));
+      if (revision !== roleRevision[identity.role]) {
+        holder.dispose();
+        continue;
+      }
+      holders.set(key, holder);
+      return holder;
+    }
+  })();
+  creating.set(key, task);
+  try {
+    return await task;
+  } finally {
+    creating.delete(key);
+  }
 }
 
 // ---------- 登录 ----------
@@ -68,7 +151,10 @@ app.post("/api/login", async (c) => {
   if (!req) return c.json({ error: "请求体需为 JSON" }, 400);
   const identity = normalizeIdentity(req);
   if ("error" in identity) return c.json({ error: identity.error }, 400);
-  return c.json({ token: signToken(identity, env.tokenSecret), identity });
+  const owner = ownerForBrowserKey(req.browserKey);
+  if (typeof owner !== "string") return c.json(owner, 400);
+  const binding = req.browserKey === undefined ? "legacy" : "browser";
+  return c.json({ token: signToken(identity, owner, binding, env.tokenSecret), identity });
 });
 
 // ---------- 身份与能力 ----------
@@ -76,7 +162,11 @@ app.post("/api/login", async (c) => {
 app.get("/api/me", (c) => {
   const identity = auth(c);
   if (!identity) return c.json({ error: "未登录" }, 401);
-  return c.json({ identity, tools: toolConfig.matrix()[identity.role] });
+  return c.json({
+    identity: publicIdentity(identity),
+    tools: toolConfig.matrix()[identity.role],
+    skills: skillConfig.matrix()[identity.role],
+  });
 });
 
 // ---------- 驾驶舱面板(直读底座,不过 LLM;与块工具同一事实库、同一边界) ----------
@@ -165,6 +255,8 @@ app.get("/api/panel/ledger", (c) => {
 app.post("/api/chat", async (c) => {
   const identity = auth(c);
   if (!identity) return c.json({ error: "未登录" }, 401);
+  // 在任何异步操作前创建 signal,才能观察响应头发送前的断线。
+  const signal = c.req.raw.signal;
   if (!currentModel()) {
     return c.json(
       { error: "未配置模型凭据:请为服务进程注入 API key 环境变量(如 ANTHROPIC_API_KEY)后重启" },
@@ -172,39 +264,93 @@ app.post("/api/chat", async (c) => {
     );
   }
   const body = await c.req.json<{ message?: string }>().catch(() => null);
-  const message = body?.message?.trim();
+  const message = typeof body?.message === "string" ? body.message.trim() : "";
   if (!message) return c.json({ error: "message 不能为空" }, 400);
 
-  const holder = await ensureHolder(identity);
-  if (holder.busy) {
-    // pi 语义:并发 prompt 必须显式选 steer/followUp;demo 从简,直接拒绝并提示
-    return c.json({ error: "上一条还在回答,请稍候(生产可升级为 steer/followUp 队列)" }, 409);
+  const store = storeFor(identity);
+  const id = c.req.query("sessionId") ?? store.currentId();
+  if (!store.has(id)) return c.json({ error: "会话不存在" }, 404);
+  const key = holderKey(identity, id);
+  if (busySessions.has(key)) return c.json({ error: "上一条还在回答,请稍候" }, 409);
+  // 在异步创建会话前占位,避免并发请求同时操作同一 JSONL。
+  busySessions.add(key);
+  let disconnected = signal.aborted;
+  let abortStream: (() => void) | undefined;
+  const onDisconnect = () => { disconnected = true; abortStream?.(); };
+  signal.addEventListener("abort", onDisconnect, { once: true });
+  if (signal.aborted) onDisconnect();
+  let holder: SessionHolder;
+  try {
+    holder = await ensureHolder(identity, id);
+    holder.busy = true;
+  } catch (err) {
+    signal.removeEventListener("abort", onDisconnect);
+    busySessions.delete(key);
+    console.error("[session] 创建失败", err);
+    return c.json({ error: "会话创建失败,请稍后重试" }, 500);
+  }
+
+  const release = () => {
+    holder.busy = false;
+    busySessions.delete(key);
+    if (holder.stale && holders.get(key) === holder) {
+      holder.dispose();
+      holders.delete(key);
+    }
+  };
+  if (disconnected || signal.aborted) {
+    signal.removeEventListener("abort", onDisconnect);
+    release();
+    return new Response(null, { status: 499 });
   }
 
   return streamSSE(c, async (stream) => {
+    abortStream = () => stream.abort();
+    stream.onAbort(() => { disconnected = true; });
+    if (signal.aborted) onDisconnect();
     let closed = false;
     const unsub = holder.subscribe((e) => {
-      if (closed) return;
+      if (closed || disconnected) return;
       void stream.writeSSE({ data: JSON.stringify(e) }).catch(() => {});
     });
+    let terminal: ChatEvent | undefined;
     try {
-      holder.busy = true;
-      await holder.session.prompt(message);
-      closed = true;
-      await stream.writeSSE({
-        data: JSON.stringify({
-          type: "done",
-          text: holder.session.getLastAssistantText() ?? "",
-        } satisfies ChatEvent),
-      });
+      if (!disconnected) {
+        const priorUsers = holder.sessionManager.getBranch().filter((entry) => entry.type === "message" && entry.message.role === "user").length;
+        // 模型运行及压缩期间必须保持锁,即使客户端已经断线。
+        await holder.session.prompt(message, { expandPromptTemplates: false });
+        const branch = holder.sessionManager.getBranch();
+        const userCount = branch.filter((entry) => entry.type === "message" && entry.message.role === "user").length;
+        const last = conversationHistory(holder.sessionManager).at(-1);
+        // Pi 的 getLastAssistantText 会跨轮寻找旧回答;本轮没有完成时不能把旧回答当成新结果。
+        terminal = userCount > priorUsers && last?.role === "assistant"
+          ? { type: "done", text: last.text }
+          : { type: "error", message: "本次回答未完成,请重试。" };
+      }
     } catch (err) {
-      await stream.writeSSE({
-        data: JSON.stringify({ type: "error", message: String(err) } satisfies ChatEvent),
-      });
+      terminal = { type: "error", message: String(err) };
     } finally {
-      unsub();
       closed = true;
-      holder.busy = false;
+      unsub();
+      // 清理不能等待断线后可能永不返回的 SSE 写入。
+      release();
+    }
+    try {
+      if (terminal && !disconnected && !signal.aborted) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const completed = await Promise.race([
+            stream.writeSSE({ data: JSON.stringify(terminal) }).then(() => true, () => false),
+            new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), 2_000); }),
+          ]);
+          if (!completed) stream.abort();
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      }
+    } finally {
+      signal.removeEventListener("abort", onDisconnect);
+      abortStream = undefined;
     }
   });
 });
@@ -282,23 +428,25 @@ app.put("/api/config/tools", async (c) => {
   if (identity.role !== "bp") return c.json({ error: "仅参谋部可修改工具配置" }, 403);
   const body = await c.req.json<{ changes?: { role: Role; tools: ToolId[] }[] }>().catch(() => null);
   const changes = body?.changes;
-  if (!changes?.length) return c.json({ error: "缺少 changes" }, 400);
+  if (!Array.isArray(changes) || !changes.length) return c.json({ error: "缺少 changes" }, 400);
   const allIds = Object.keys(TOOL_LABELS) as ToolId[];
   for (const ch of changes) {
-    if (!ROLES.includes(ch.role)) return c.json({ error: `未知角色 ${ch.role}` }, 400);
+    if (!ch || !ROLES.includes(ch.role)) return c.json({ error: "包含未知角色" }, 400);
     if (!Array.isArray(ch.tools) || ch.tools.some((t) => !allIds.includes(t))) {
       return c.json({ error: "包含未知工具" }, 400);
     }
   }
-  for (const ch of changes) {
-    toolConfig.set(ch.role, ch.tools);
-    // 该角色的在途会话立即失效:下次对话按新矩阵重建(pi 工具集在会话创建时注册)
-    for (const [user, h] of holders) {
-      if (h.identity.role === ch.role) {
-        h.dispose();
-        holders.delete(user);
-      }
-    }
+  if (new Set(changes.map((ch) => ch.role)).size !== changes.length) return c.json({ error: "角色不能重复" }, 400);
+  const old = toolConfig.matrix();
+  const changed = changes.filter((ch) => JSON.stringify([...new Set(ch.tools)].sort()) !== JSON.stringify([...old[ch.role]].sort()));
+  try {
+    if (changed.length) toolConfig.setMany(changed);
+  } catch (err) {
+    console.error("[config] 工具配置保存失败", err);
+    return c.json({ error: "工具配置保存失败,请检查服务日志" }, 500);
+  }
+  invalidateRoles(changed.map((ch) => ch.role));
+  for (const ch of changed) {
     audit.record(identity, {
       tool: "config.tools",
       args: { role: ch.role, tools: ch.tools },
@@ -311,31 +459,102 @@ app.put("/api/config/tools", async (c) => {
 });
 
 
-/** 断线自愈:取该用户最近一次助手回答(会话在服务端继续跑完,前端回来轮询补齐) */
-app.get("/api/chat/last", (c) => {
+// ---------- 会话列表、选择和完整历史 ----------
+
+app.get("/api/chat/sessions", async (c) => {
   const identity = auth(c);
   if (!identity) return c.json({ error: "未登录" }, 401);
-  const holder = holders.get(identity.user);
-  return c.json({
-    text: holder?.session.getLastAssistantText() ?? "",
-    busy: holder?.busy ?? false,
-  });
+  const store = storeFor(identity);
+  return c.json({ sessions: await store.list(), currentId: store.currentId() });
+});
+
+app.post("/api/chat/sessions", (c) => {
+  const identity = auth(c);
+  if (!identity) return c.json({ error: "未登录" }, 401);
+  if (identityBusy(identity)) return c.json({ error: "回答进行中,请稍后新建会话" }, 409);
+  return c.json({ id: storeFor(identity).create() });
+});
+
+app.post("/api/chat/sessions/:id/select", (c) => {
+  const identity = auth(c);
+  if (!identity) return c.json({ error: "未登录" }, 401);
+  if (identityBusy(identity)) return c.json({ error: "回答进行中,请稍后切换会话" }, 409);
+  const id = c.req.param("id");
+  if (!storeFor(identity).select(id)) return c.json({ error: "会话不存在" }, 404);
+  return c.json({ id });
+});
+
+app.get("/api/chat/history", (c) => {
+  const identity = auth(c);
+  if (!identity) return c.json({ error: "未登录" }, 401);
+  const store = storeFor(identity);
+  const id = c.req.query("sessionId") ?? store.currentId();
+  if (!store.has(id)) return c.json({ error: "会话不存在" }, 404);
+  const key = holderKey(identity, id);
+  const manager = holders.get(key)?.sessionManager ?? store.manager(id);
+  return c.json({ sessionId: id, messages: conversationHistory(manager), busy: busySessions.has(key) });
+});
+
+
+// ---------- 配置:角色 × 技能矩阵 ----------
+
+app.get("/api/config/skills", (c) => {
+  const identity = auth(c);
+  if (!identity) return c.json({ error: "未登录" }, 401);
+  if (identity.role !== "bp") return c.json({ error: "仅参谋部可查看技能配置" }, 403);
+  return c.json({ matrix: skillConfig.matrix(), defaults: skillConfig.defaults(), skills: skillConfig.list() });
+});
+
+app.put("/api/config/skills", async (c) => {
+  const identity = auth(c);
+  if (!identity) return c.json({ error: "未登录" }, 401);
+  if (identity.role !== "bp") return c.json({ error: "仅参谋部可修改技能配置" }, 403);
+  const body = await c.req.json<{ changes?: { role: Role; skills: string[] }[] }>().catch(() => null);
+  const changes = body?.changes;
+  if (!Array.isArray(changes) || !changes.length) return c.json({ error: "缺少 changes" }, 400);
+  const known = new Set(skillConfig.list().map((d) => d.name));
+  for (const ch of changes) {
+    if (!ch || !ROLES.includes(ch.role)) return c.json({ error: "包含未知角色" }, 400);
+    if (!Array.isArray(ch.skills)) return c.json({ error: "skills 需为数组" }, 400);
+    if (ch.skills.some((x) => !known.has(x))) return c.json({ error: "包含未知技能" }, 400);
+    if (new Set(ch.skills).size !== ch.skills.length) return c.json({ error: "技能不能重复" }, 400);
+  }
+  if (new Set(changes.map((ch) => ch.role)).size !== changes.length) return c.json({ error: "角色不能重复" }, 400);
+  const old = skillConfig.matrix();
+  const changed = changes.filter((ch) => JSON.stringify([...new Set(ch.skills)].sort()) !== JSON.stringify([...old[ch.role]].sort()));
+  try {
+    if (changed.length) skillConfig.setMany(changed);
+  } catch (err) {
+    console.error("[config] 技能配置保存失败", err);
+    return c.json({ error: "技能配置保存失败,请检查服务日志" }, 500);
+  }
+  invalidateRoles(changed.map((ch) => ch.role));
+  for (const ch of changed) {
+    audit.record(identity, {
+      tool: "config.skills",
+      args: { role: ch.role, skills: ch.skills },
+      ok: true,
+      durationMs: 0,
+      summary: `角色 ${ROLE_LABELS[ch.role]} 技能更新为 ${ch.skills.length} 项`,
+    });
+  }
+  return c.json({ ok: true, matrix: skillConfig.matrix() });
 });
 
 // ---------- 会话重置 / 审计 / 健康 ----------
 
-app.post("/api/reset", async (c) => {
+// 兼容旧客户端:重置改为新建会话,保留历史记录。
+app.post("/api/reset", (c) => {
   const identity = auth(c);
   if (!identity) return c.json({ error: "未登录" }, 401);
-  holders.get(identity.user)?.dispose();
-  holders.delete(identity.user);
-  return c.json({ ok: true });
+  if (identityBusy(identity)) return c.json({ error: "回答进行中,请稍后新建会话" }, 409);
+  return c.json({ ok: true, id: storeFor(identity).create() });
 });
 
 app.get("/api/audit", (c) => {
   const identity = auth(c);
   if (!identity) return c.json({ error: "未登录" }, 401);
-  return c.json({ records: audit.list(identity.user) });
+  return c.json({ records: audit.forIdentity(identity) });
 });
 
 app.get("/api/health", (c) => {

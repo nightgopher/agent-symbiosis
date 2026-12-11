@@ -7,10 +7,26 @@ async function json<T>(resPromise: Promise<Response>): Promise<T> {
   return body as T;
 }
 
-const authHeaders = (token: string) => ({ Authorization: `Bearer ${token}` });
+const BROWSER_KEY_STORAGE = "agent-symbiosis.browser-key";
+
+function browserKey(): string {
+  const saved = localStorage.getItem(BROWSER_KEY_STORAGE);
+  if (saved && /^[0-9a-f]{64}$/.test(saved)) return saved;
+  // 不使用 Math.random 或临时内存回退:密钥必须不可预测且能跨登录恢复。
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  const key = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  localStorage.setItem(BROWSER_KEY_STORAGE, key);
+  if (localStorage.getItem(BROWSER_KEY_STORAGE) !== key) throw new Error("无法保存浏览器密钥,请检查浏览器存储设置");
+  return key;
+}
+
+const authHeaders = (token: string) => ({ Authorization: `Bearer ${token}`, "X-Browser-Key": browserKey() });
 
 export function apiLogin(req: LoginRequest): Promise<LoginResponse> {
-  return json(fetch("/api/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(req) }));
+  return json(fetch("/api/login", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...req, browserKey: browserKey() }),
+  }));
 }
 
 export function apiMe(token: string): Promise<MeResponse> {
@@ -130,7 +146,76 @@ export function apiPutConfigTools(
   );
 }
 
+// ---------- 配置:角色 × 技能矩阵 ----------
+
+export type SkillDefDTO = { name: string; description: string; body: string };
+
+export function apiConfigSkills(
+  token: string,
+): Promise<{ matrix: Record<Role, string[]>; defaults: Record<Role, string[]>; skills: SkillDefDTO[] }> {
+  return json(fetch("/api/config/skills", { headers: authHeaders(token) }));
+}
+
+export function apiPutConfigSkills(
+  token: string,
+  changes: { role: Role; skills: string[] }[],
+): Promise<{ ok: boolean; matrix: Record<Role, string[]> }> {
+  return json(
+    fetch("/api/config/skills", {
+      method: "PUT",
+      headers: { ...authHeaders(token), "Content-Type": "application/json" },
+      body: JSON.stringify({ changes }),
+    }),
+  );
+}
+
 // ---------- 问一问 / 智能简报(SSE) ----------
+
+export type ChatSessionDTO = { id: string; title: string; updatedAt: string };
+export type ChatHistoryDTO = {
+  sessionId: string;
+  messages: { role: "user" | "assistant"; text: string }[];
+  busy: boolean;
+};
+
+export async function apiChatSessions(token: string): Promise<{ sessions: ChatSessionDTO[]; currentId: string }> {
+  const data = await json<{ sessions: ChatSessionDTO[]; currentId: string }>(
+    fetch("/api/chat/sessions", { headers: authHeaders(token) }),
+  );
+  if (!Array.isArray(data.sessions) || typeof data.currentId !== "string" || !data.currentId ||
+      data.sessions.some((s) => !s || typeof s.id !== "string" || typeof s.title !== "string" || typeof s.updatedAt !== "string")) {
+    throw new Error("服务端返回的会话列表格式不正确");
+  }
+  return data;
+}
+
+async function chatSessionId(res: Promise<Response>): Promise<{ id: string }> {
+  const data = await json<{ id: string }>(res);
+  if (typeof data.id !== "string" || !data.id) throw new Error("服务端未返回有效的会话 ID");
+  return data;
+}
+
+export function apiCreateChatSession(token: string): Promise<{ id: string }> {
+  return chatSessionId(fetch("/api/chat/sessions", { method: "POST", headers: authHeaders(token) }));
+}
+
+export function apiSelectChatSession(token: string, id: string): Promise<{ id: string }> {
+  return chatSessionId(fetch(`/api/chat/sessions/${encodeURIComponent(id)}/select`, {
+    method: "POST",
+    headers: authHeaders(token),
+  }));
+}
+
+export async function apiChatHistory(token: string, sessionId: string): Promise<ChatHistoryDTO> {
+  const data = await json<ChatHistoryDTO>(fetch(`/api/chat/history?${new URLSearchParams({ sessionId })}`, {
+    headers: authHeaders(token),
+  }));
+  if (data.sessionId !== sessionId || typeof data.busy !== "boolean" || !Array.isArray(data.messages) ||
+      data.messages.some((m) => !m || (m.role !== "user" && m.role !== "assistant") || typeof m.text !== "string")) {
+    throw new Error("服务端返回的会话历史格式不正确或会话不匹配");
+  }
+  return data;
+}
 
 async function consumeSse(res: Response, onEvent: (e: ChatEvent) => void): Promise<void> {
   if (!res.ok || !res.body) {
@@ -162,17 +247,15 @@ async function consumeSse(res: Response, onEvent: (e: ChatEvent) => void): Promi
 export async function apiChatStream(
   token: string,
   message: string,
+  sessionId: string,
   onEvent: (e: ChatEvent) => void,
+  signal?: AbortSignal,
 ): Promise<void> {
-  const res = await fetch("/api/chat", {
+  const res = await fetch(`/api/chat?${new URLSearchParams({ sessionId })}`, {
     method: "POST",
     headers: { ...authHeaders(token), "Content-Type": "application/json" },
     body: JSON.stringify({ message }),
+    signal,
   });
   await consumeSse(res, onEvent);
-}
-
-/** 断线自愈:取当前用户最近一次助手回答(会话仍在服务端跑时轮询补齐) */
-export function apiChatLast(token: string): Promise<{ text: string; busy: boolean }> {
-  return json(fetch("/api/chat/last", { headers: authHeaders(token) }));
 }

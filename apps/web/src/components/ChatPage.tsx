@@ -4,7 +4,7 @@
  * - Claude 式排版:助手消息全宽 + 左边框,完整 Markdown 渲染
  * - 流式光标 + 已耗时计时 + 模型徽章
  * - 工具调用链内联可见(调用块 → 结果摘要),答毕给追问建议
- * - 会话按用户存 sessionStorage(切视图/刷新不丢),可重置
+ * - 服务端保存对话文字;本标签页按身份和会话缓存图表、工具轨迹
  */
 
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -12,11 +12,19 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { EChartsOption } from "echarts";
 import { ROLE_LABELS, TOOL_LABELS, type ChartSpec, type ChatEvent, type Identity, type ToolId } from "@shared/index";
-import { apiChatLast, apiChatStream, apiReset } from "../api.ts";
+import {
+  apiChatHistory,
+  apiChatSessions,
+  apiChatStream,
+  apiCreateChatSession,
+  apiSelectChatSession,
+  type ChatHistoryDTO,
+  type ChatSessionDTO,
+} from "../api.ts";
 import { Chart } from "./Chart.tsx";
 
-type ToolRow = { tool: ToolId | string; label: string; state: "running" | "ok" | "fail"; summary?: string; durationMs?: number };
-type Msg = { role: "user" | "assistant"; text: string; tools: ToolRow[]; charts: ChartSpec[]; streaming?: boolean; error?: string };
+type ToolRow = { tool: ToolId | string; label: string; state: "running" | "ok" | "fail" | "unknown"; summary?: string; durationMs?: number };
+type Msg = { role: "user" | "assistant"; text: string; tools: ToolRow[]; charts: ChartSpec[]; notices?: string[]; streaming?: boolean; error?: string };
 
 /** ChartSpec → ECharts 配置(趋势/对比/占比三种) */
 function chartOption(c: ChartSpec): EChartsOption {
@@ -64,25 +72,122 @@ const SUGGESTIONS: Record<string, string[]> = {
 };
 const FALLBACK: string[] = ["这个月差多少,为什么?", "近 7 日趋势怎么样?", "上次答应的补齐了吗?"];
 
-export function ChatPage({ token, identity }: { token: string; identity: Identity }) {
-  const storeKey = `as-chat-${identity.user}`;
-  const [msgs, setMsgs] = useState<Msg[]>(() => {
-    try {
-      const raw = sessionStorage.getItem(storeKey);
-      const arr = raw ? (JSON.parse(raw) as Msg[]) : [];
-      return Array.isArray(arr) ? arr.slice(-60).map((m) => ({ ...m, charts: m.charts ?? [], streaming: false })) : [];
-    } catch {
-      return [];
-    }
+function cacheKey(identityKey: string, sessionId: string): string {
+  return JSON.stringify(["as-chat-v2", identityKey, sessionId]);
+}
+
+function readCachedMessages(key: string): Msg[] {
+  try {
+    const value: unknown = JSON.parse(sessionStorage.getItem(key) ?? "[]");
+    if (!Array.isArray(value) || value.some((m: Msg) => !m || (m.role !== "user" && m.role !== "assistant") ||
+      typeof m.text !== "string" || !Array.isArray(m.tools) || !Array.isArray(m.charts))) return [];
+    return value as Msg[];
+  } catch {
+    return [];
+  }
+}
+
+// 只从缓存补充匹配消息的轨迹,从不将缓存文字作为历史展示。
+function restoreHistory(history: ChatHistoryDTO, ...caches: Msg[][]): Msg[] {
+  const matching = caches.map(() => true);
+  return history.messages.map((message, index) => {
+    const candidates: Msg[] = [];
+    caches.forEach((cache, i) => {
+      const cached = cache[index];
+      const textMatches = cached && (cached.text === message.text ||
+        (cached.streaming && message.role === "assistant" && message.text.startsWith(cached.text)));
+      matching[i] = !!(matching[i] && cached?.role === message.role && textMatches);
+      if (matching[i] && cached) candidates.push(cached);
+    });
+    const trace = candidates.find((m) => m.tools.length || m.charts.length || m.notices?.length || m.error);
+    return {
+      role: message.role,
+      text: message.text,
+      tools: (trace?.tools ?? []).map((tool) => !history.busy && tool.state === "running"
+        ? { ...tool, state: "unknown", summary: "工具结果未能恢复" }
+        : tool),
+      charts: trace?.charts ?? [],
+      notices: trace?.notices,
+      error: trace?.error,
+    };
   });
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function sessionLabel(session: ChatSessionDTO): string {
+  const time = Date.parse(session.updatedAt);
+  return `${session.title || "新会话"}${Number.isNaN(time) ? "" : ` · ${new Date(time).toLocaleString()}`}`;
+}
+
+export function ChatPage({ token, identity }: { token: string; identity: Identity }) {
+  const identityKey = JSON.stringify([identity.user, identity.role, identity.dept ?? ""]);
+  return <ChatWorkspace key={JSON.stringify([identityKey, token])} token={token} identity={identity} identityKey={identityKey} />;
+}
+
+function ChatWorkspace({ token, identity, identityKey }: { token: string; identity: Identity; identityKey: string }) {
+  const [sessions, setSessions] = useState<ChatSessionDTO[]>([]);
+  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [msgs, setMsgs] = useState<Msg[]>([]);
+  const [historyLoaded, setHistoryLoaded] = useState(false);
+  const [working, setWorking] = useState(true);
+  const [serverBusy, setServerBusy] = useState(false);
+  const [localTurn, setLocalTurn] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [pollError, setPollError] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
   const [input, setInput] = useState("");
   const [streaming, setStreaming] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const [model, setModel] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const taRef = useRef<HTMLTextAreaElement>(null);
+  const operationRef = useRef(false);
+  const streamRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+  const blocked = working || !historyLoaded || serverBusy || streaming;
 
-  // 计时器
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      streamRef.current?.abort();
+    };
+  }, []);
+
+  // 加载服务端当前会话。身份或 token 改变时外层 key 会重挂载整个工作台。
+  useEffect(() => {
+    let cancelled = false;
+    setWorking(true);
+    setHistoryLoaded(false);
+    setError(null);
+    setPollError(null);
+    void (async () => {
+      try {
+        const list = await apiChatSessions(token);
+        if (cancelled) return;
+        setSessions(list.sessions);
+        setSessionId(list.currentId);
+        setMsgs([]);
+        const history = await apiChatHistory(token, list.currentId);
+        if (cancelled) return;
+        setMsgs(restoreHistory(history, readCachedMessages(cacheKey(identityKey, list.currentId))));
+        setServerBusy(history.busy);
+        setHistoryLoaded(true);
+        if (!history.busy && history.messages.at(-1)?.role === "user") {
+          setError("上一条回答未能保存到历史，请重试。");
+        }
+      } catch (err) {
+        if (!cancelled) setError(`加载会话失败：${errorMessage(err)}`);
+      } finally {
+        if (!cancelled) setWorking(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [token, identityKey, reloadKey]);
+
   useEffect(() => {
     if (!streaming) return;
     setElapsed(0);
@@ -90,55 +195,58 @@ export function ChatPage({ token, identity }: { token: string; identity: Identit
     return () => clearInterval(t);
   }, [streaming]);
 
-  // 持久化 + 自动滚动
+  // 服务端文字为准;忙碌中恢复历史时不覆盖尚未完成的本地轨迹。
   useEffect(() => {
-    try {
-      sessionStorage.setItem(storeKey, JSON.stringify(msgs.slice(-60).map(({ streaming: _s, ...m }) => m)));
-    } catch { /* 配额满忽略 */ }
+    if (sessionId && historyLoaded && (!serverBusy || localTurn)) {
+      try {
+        sessionStorage.setItem(cacheKey(identityKey, sessionId), JSON.stringify(msgs));
+      } catch { /* 本地缓存不可用时仍可从服务端恢复文字 */ }
+    }
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight });
-  }, [msgs, storeKey]);
+  }, [msgs, sessionId, identityKey, historyLoaded, serverBusy, localTurn]);
 
-  // 断线自愈:恢复会话时若上一条是流中断留下的空回答,从服务端轮询补齐
-  const healedRef = useRef(false);
+  // 刷新或流中断后,只轮询当前会话的历史,直至服务端完成。
   useEffect(() => {
-    if (healedRef.current) return;
-    healedRef.current = true;
-    const last = msgs[msgs.length - 1];
-    if (!last || last.role !== "assistant" || last.text.trim()) return;
-    let tries = 0;
-    const timer = setInterval(() => {
-      tries += 1;
-      if (tries > 30) {
-        clearInterval(timer);
-        setMsgs((m) => {
-          const next = [...m];
-          const cur = next[next.length - 1];
-          if (cur?.role === "assistant" && !cur.text.trim()) {
-            next[next.length - 1] = { ...cur, error: "回答未能恢复,请重置会话后重试", streaming: false };
-          }
-          return next;
+    if (!sessionId || !historyLoaded || !serverBusy || streaming || working) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      try {
+        const history = await apiChatHistory(token, sessionId);
+        if (cancelled) return;
+        setPollError(null);
+        if (!localTurn || !history.busy) {
+          const cached = readCachedMessages(cacheKey(identityKey, sessionId));
+          setMsgs((current) => restoreHistory(history, current, cached));
+        }
+        if (history.busy) {
+          timer = setTimeout(() => void poll(), 3000);
+          return;
+        }
+        if (history.messages.at(-1)?.role === "user") {
+          setError((previous) => previous ?? "本次回答未能保存到历史，请重试。");
+        }
+        setServerBusy(false);
+        setLocalTurn(false);
+        operationRef.current = false;
+        void apiChatSessions(token).then((list) => {
+          if (mountedRef.current) setSessions(list.sessions);
+        }).catch((err: unknown) => {
+          if (mountedRef.current) setError(`刷新会话列表失败：${errorMessage(err)}`);
         });
-        return;
+      } catch (err) {
+        if (cancelled) return;
+        setPollError(`恢复会话失败：${errorMessage(err)}，将自动重试。`);
+        timer = setTimeout(() => void poll(), 3000);
       }
-      apiChatLast(token)
-        .then((d) => {
-          setMsgs((m) => {
-            const next = [...m];
-            const cur = next[next.length - 1];
-            if (cur?.role === "assistant" && !cur.text.trim() && d.text) {
-              next[next.length - 1] = { ...cur, text: d.text, streaming: false };
-            }
-            return next;
-          });
-          if (d.text && !d.busy) clearInterval(timer);
-        })
-        .catch(() => clearInterval(timer));
-    }, 3000);
-    return () => clearInterval(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    };
+    void poll();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [token, identityKey, sessionId, historyLoaded, serverBusy, streaming, working, localTurn]);
 
-  // 模型徽章
   useEffect(() => {
     fetch("/api/health")
       .then((r) => r.json())
@@ -151,14 +259,69 @@ export function ChatPage({ token, identity }: { token: string; identity: Identit
     [identity.role],
   );
 
+  async function changeSession(id?: string) {
+    if (blocked || operationRef.current || (id && id === sessionId)) return;
+    operationRef.current = true;
+    setWorking(true);
+    setError(null);
+    setPollError(null);
+    try {
+      const selected = id ? await apiSelectChatSession(token, id) : await apiCreateChatSession(token);
+      if (!mountedRef.current) return;
+      if (id && selected.id !== id) throw new Error("服务端返回的会话 ID 不匹配");
+      setSessionId(selected.id);
+      setInput("");
+      setMsgs([]);
+      setHistoryLoaded(false);
+      setServerBusy(false);
+      setLocalTurn(false);
+      setSessions((previous) => previous.some((s) => s.id === selected.id)
+        ? previous
+        : [{ id: selected.id, title: "新会话", updatedAt: "" }, ...previous]);
+      const history = await apiChatHistory(token, selected.id);
+      if (!mountedRef.current) return;
+      setMsgs(restoreHistory(history, readCachedMessages(cacheKey(identityKey, selected.id))));
+      setServerBusy(history.busy);
+      setHistoryLoaded(true);
+      if (!history.busy && history.messages.at(-1)?.role === "user") {
+        setError("上一条回答未能保存到历史，请重试。");
+      }
+      try {
+        const list = await apiChatSessions(token);
+        if (mountedRef.current) setSessions(list.sessions);
+      } catch (err) {
+        if (mountedRef.current) setError(`刷新会话列表失败：${errorMessage(err)}`);
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setHistoryLoaded(false);
+        setError(`${id ? "切换" : "新建"}会话失败：${errorMessage(err)}。请重新加载会话。`);
+      }
+    } finally {
+      operationRef.current = false;
+      if (mountedRef.current) setWorking(false);
+    }
+  }
+
   async function send(text?: string) {
     const message = (text ?? input).trim();
-    if (!message || streaming) return;
+    if (!message || blocked || !sessionId || operationRef.current) return;
+    operationRef.current = true;
+    const controller = new AbortController();
+    streamRef.current = controller;
+    let terminal = false;
+    setError(null);
+    setPollError(null);
     setInput("");
+    setLocalTurn(true);
+    setServerBusy(true);
     setStreaming(true);
     setMsgs((m) => [...m, { role: "user", text: message, tools: [], charts: [] }, { role: "assistant", text: "", tools: [], charts: [], streaming: true }]);
     try {
-      await apiChatStream(token, message, (e: ChatEvent) => {
+      await apiChatStream(token, message, sessionId, (e: ChatEvent) => {
+        if (!mountedRef.current) return;
+        if (e.type === "done" || e.type === "error") terminal = true;
+        if (e.type === "error") setError(`回答失败：${e.message}`);
         setMsgs((m) => {
           const next = [...m];
           const ai = next.length - 1;
@@ -175,6 +338,8 @@ export function ChatPage({ token, identity }: { token: string; identity: Identit
             next[ai] = { ...cur, tools };
           } else if (e.type === "chart") {
             next[ai] = { ...cur, charts: [...cur.charts, e.chart] };
+          } else if (e.type === "notice") {
+            next[ai] = { ...cur, notices: [...(cur.notices ?? []), e.text] };
           } else if (e.type === "done") {
             next[ai] = { ...cur, text: e.text, streaming: false };
           } else if (e.type === "error") {
@@ -182,25 +347,22 @@ export function ChatPage({ token, identity }: { token: string; identity: Identit
           }
           return next;
         });
-      });
+      }, controller.signal);
+      if (!terminal && mountedRef.current) setError("流式连接中断，正在从服务端恢复会话。");
     } catch (err) {
-      setMsgs((m) => {
-        const next = [...m];
-        const cur = next[next.length - 1];
-        if (cur?.role === "assistant") next[next.length - 1] = { ...cur, error: String(err instanceof Error ? err.message : err), streaming: false };
-        return next;
-      });
+      if (mountedRef.current) {
+        setError(`发送失败：${errorMessage(err)}。正在从服务端恢复会话。`);
+        setMsgs((m) => {
+          const next = [...m];
+          const cur = next[next.length - 1];
+          if (cur?.role === "assistant") next[next.length - 1] = { ...cur, error: errorMessage(err), streaming: false };
+          return next;
+        });
+      }
     } finally {
-      setStreaming(false);
+      streamRef.current = null;
+      if (mountedRef.current) setStreaming(false);
     }
-  }
-
-  async function reset() {
-    await apiReset(token).catch(() => {});
-    setMsgs([]);
-    try {
-      sessionStorage.removeItem(storeKey);
-    } catch { /* 忽略 */ }
   }
 
   function onTextareaKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
@@ -221,9 +383,40 @@ export function ChatPage({ token, identity }: { token: string; identity: Identit
 
   return (
     <div className="chatpage">
+      <div style={{ borderBottom: "1px solid var(--color-border)", padding: "10px 24px" }}>
+        <div style={{ maxWidth: 820, margin: "0 auto", display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+          <label htmlFor="chat-session" className="small">历史会话</label>
+          <select
+            id="chat-session"
+            value={sessionId ?? ""}
+            onChange={(e) => void changeSession(e.target.value)}
+            disabled={blocked}
+            aria-label="选择历史会话"
+            style={{ flex: "1 1 220px", minWidth: 0, maxWidth: 400, padding: "6px 8px", border: "1px solid var(--color-border)", borderRadius: 8, background: "var(--color-bg-white)", color: "var(--color-text-dark)" }}
+          >
+            {!sessionId && <option value="">{working ? "正在加载会话…" : "无法加载会话"}</option>}
+            {sessionId && !sessions.some((session) => session.id === sessionId) && <option value={sessionId}>当前会话</option>}
+            {sessions.map((session) => <option key={session.id} value={session.id}>{sessionLabel(session)}</option>)}
+          </select>
+          <button className="ghost" onClick={() => void changeSession()} disabled={blocked}>＋ 新建会话</button>
+          {serverBusy && !streaming && <span className="dim small" role="status">回答进行中，正在恢复历史…</span>}
+        </div>
+        <div className="dim small" style={{ maxWidth: 820, margin: "6px auto 0" }}>
+          对话历史与当前浏览器绑定，清除浏览器数据后无法找回；图表和工具轨迹仅在当前标签页保留。
+        </div>
+        {(error || pollError) && (
+          <div className="chat-error" role="alert" style={{ maxWidth: 820, margin: "8px auto 0" }}>
+            {error && <div>{error}</div>}
+            {pollError && <div>{pollError}</div>}
+            {!historyLoaded && !working && (
+              <button className="ghost" onClick={() => setReloadKey((key) => key + 1)}>重新加载会话</button>
+            )}
+          </div>
+        )}
+      </div>
       <div className="chatpage-scroll" ref={scrollRef}>
         <div className="chatpage-inner">
-          {msgs.length === 0 && (
+          {historyLoaded && msgs.length === 0 && (
             <div className="chat-welcome">
               <div className="chat-welcome-logo">⊕</div>
               <h2>我是中央智能体</h2>
@@ -233,7 +426,7 @@ export function ChatPage({ token, identity }: { token: string; identity: Identit
               </p>
               <div className="chat-welcome-grid">
                 {suggestions.map((s) => (
-                  <button key={s} className="chat-suggestion" onClick={() => void send(s)}>
+                  <button key={s} className="chat-suggestion" onClick={() => void send(s)} disabled={blocked}>
                     {s}
                   </button>
                 ))}
@@ -253,7 +446,7 @@ export function ChatPage({ token, identity }: { token: string; identity: Identit
                 <div className="chat-tools">
                   {m.tools.map((t, k) => (
                     <div key={k} className={`chat-tool ${t.state}`} title={t.summary}>
-                      <span className="chat-tool-icon">{t.state === "running" ? "⟳" : t.state === "ok" ? "✓" : "✗"}</span>
+                      <span className="chat-tool-icon">{t.state === "running" ? "⟳" : t.state === "ok" ? "✓" : t.state === "unknown" ? "?" : "✗"}</span>
                       <b>{t.label}</b>
                       {t.durationMs != null && <span className="mono dim">{t.durationMs}ms</span>}
                       {t.summary && <span className="chat-tool-summary">{t.summary}</span>}
@@ -261,6 +454,9 @@ export function ChatPage({ token, identity }: { token: string; identity: Identit
                   ))}
                 </div>
               )}
+              {m.notices?.map((n, k) => (
+                <div key={`n${k}`} className="chat-notice">ℹ {n}</div>
+              ))}
               {m.charts.length > 0 && (
                 <div className="chat-charts">
                   {m.charts.map((c, k) => (
@@ -292,7 +488,7 @@ export function ChatPage({ token, identity }: { token: string; identity: Identit
             </div>
           ))}
 
-          {!streaming && lastIsAssistant && (
+          {!blocked && lastIsAssistant && (
             <div className="chat-followups">
               {["展开讲讲依据", "给一个具体行动建议", "记到对策台账"].map((s) => (
                 <button key={s} className="chat-suggestion small" onClick={() => void send(s)}>
@@ -307,25 +503,22 @@ export function ChatPage({ token, identity }: { token: string; identity: Identit
       <div className="chatpage-composer">
         <div className="chat-composer-inner">
           <div className="chat-composer-tools">
-            <button className="ghost" onClick={() => void reset()} disabled={streaming}>
-              ⟳ 重置会话
-            </button>
-            <span className="dim small">Enter 发送 · Shift+Enter 换行 · 数字一律来自能力块查数</span>
+            <span className="dim small">Enter 发送 · Shift+Enter 换行 · 经营数字请结合工具结果核对</span>
           </div>
           <div className="chat-inputbox">
             <textarea
               ref={taRef}
               rows={1}
               value={input}
-              placeholder={streaming ? "调度中…" : `向中央智能体提问(${ROLE_LABELS[identity.role]}视角)…`}
+              placeholder={streaming ? "调度中…" : serverBusy ? "正在恢复会话…" : `向中央智能体提问(${ROLE_LABELS[identity.role]}视角)…`}
               onChange={(e) => {
                 setInput(e.target.value);
                 autoGrow();
               }}
               onKeyDown={onTextareaKeyDown}
-              disabled={streaming}
+              disabled={blocked}
             />
-            <button className="chat-send" onClick={() => void send()} disabled={streaming || !input.trim()}>
+            <button className="chat-send" onClick={() => void send()} disabled={blocked || !input.trim()}>
               发送
             </button>
           </div>

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Button } from "antd";
 import { ROLE_LABELS, ROLE_TOOLS, type Identity, type MeResponse, type RoleToolMatrix, type ToolId } from "@shared/index";
-import { apiConfigTools, apiMe, apiReset } from "./api.ts";
+import { apiConfigTools, apiMe } from "./api.ts";
 import { ConfigPage } from "./components/ConfigPage.tsx";
 import { Login } from "./components/Login.tsx";
 import { Dashboard } from "./components/Dashboard.tsx";
@@ -36,23 +36,17 @@ const NAV: { id: View; label: string; tool?: ToolId }[] = [
 ];
 
 function loadAuth(): { token: string; identity: Identity } | null {
-  // 演示直登:?demo-token=<login 返回的 token> —— 给客户演示可直接分享带身份的链接
-  const qs = new URLSearchParams(location.search);
-  const demo = qs.get("demo-token");
-  if (demo) {
-    try {
-      const b64 = demo.split(".")[0]!.replace(/-/g, "+").replace(/_/g, "/");
-      const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-      const identity = JSON.parse(new TextDecoder().decode(bytes)) as Identity;
-      const a = { token: demo, identity };
-      localStorage.setItem(AUTH_KEY, JSON.stringify(a));
-      history.replaceState(null, "", location.pathname);
-      return a;
-    } catch {
-      // 无效 token 走正常流程
-    }
+  // 不再接受通过 URL 导入令牌,避免共享链接把浏览器带入他人的会话。
+  const url = new URL(location.href);
+  if (url.searchParams.has("demo-token")) {
+    url.searchParams.delete("demo-token");
+    history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
   }
-  return JSON.parse(localStorage.getItem(AUTH_KEY) ?? "null");
+  try {
+    return JSON.parse(localStorage.getItem(AUTH_KEY) ?? "null");
+  } catch {
+    return null;
+  }
 }
 
 export default function App() {
@@ -60,7 +54,6 @@ export default function App() {
   const [me, setMe] = useState<MeResponse | null>(null);
   const [view, setView] = useState<View>(INITIAL_VIEW);
   const [auditOpen, setAuditOpen] = useState(false);
-  const [refreshKey, setRefreshKey] = useState(0);
   const [matrix, setMatrix] = useState<RoleToolMatrix | null>(null);
 
   useEffect(() => {
@@ -125,14 +118,6 @@ export default function App() {
             </span>
             <Button
               onClick={() => {
-                void apiReset(token);
-                setRefreshKey((k) => k + 1);
-              }}
-            >
-              重置会话
-            </Button>
-            <Button
-              onClick={() => {
                 localStorage.removeItem(AUTH_KEY);
                 location.reload();
               }}
@@ -144,7 +129,7 @@ export default function App() {
       </header>
 
       <main className={view === "chat" ? "chatpage-main" : "content"}>
-        {view === "overview" && <Dashboard token={token} identity={identity} tools={tools} refreshKey={refreshKey} />}
+        {view === "overview" && <Dashboard token={token} identity={identity} tools={tools} refreshKey={0} />}
         {/* ChatPage 常驻挂载(切走仅隐藏):流式回答不因切 tab 中断 */}
         <div className={view === "chat" ? "chatpage-main" : "chatpage-main view-hidden"}>
           <ChatPage token={token} identity={identity} />
